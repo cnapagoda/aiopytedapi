@@ -4,6 +4,7 @@ it reads the answers."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -57,6 +58,23 @@ async def test_connect_fetches_din_once() -> None:
     await client.get_network_status()
     assert client.din == DIN
     assert transport.din_requests == 1
+
+
+async def test_requests_starting_together_fetch_the_din_once() -> None:
+    class SlowDin(FakeTransport):
+        async def get_din(self) -> str:
+            self.din_requests += 1
+            await asyncio.sleep(0)
+            return DIN
+
+    answers = [answer_with(lambda e: e.common.get_networking_status_response.SetInParent()) for _ in range(3)]
+    transport = SlowDin(*answers)
+    client = TedapiClient(transport)
+    await asyncio.gather(*(client.get_network_status() for _ in range(3)))
+    assert transport.din_requests == 1
+    # connect() itself asks again: it refreshes the DIN.
+    assert await client.connect() == DIN
+    assert transport.din_requests == 2
 
 
 async def test_given_din_skips_lookup() -> None:

@@ -18,6 +18,9 @@ Everything the Powerwall TEDAPI integration used pypowerwall for, ported to asyn
 - A routed request on the signed connection now works for the leader's own DIN (a site with several Powerwalls). A follower still needs the Gateway Wi-Fi.
 - **Read-only checks**: `get_internet_status()` (the gateway tests its internet connection), `scan_wifi_networks()`, `get_cellular_modem_info()` and `request_update_check()` (never asks for a download). The last three are not tested on hardware.
 - **Wall Connector readings**: `get_wall_connector_vitals()` and `get_wall_connector_lifetime_stats()`, routed through the gateway. Not tested on hardware.
+- **Friendlier to an event loop that must not block** (Home Assistant): `cloud.open_client()` builds the Tesla client in a worker thread, and the token file helpers have `*_async` twins.
+- **A command no longer waits behind queued reads**: requests still go to the gateway one at a time, but a waiting command takes the next turn. The request already with the gateway is not interrupted.
+- `connect()` is fetched once when several requests start together, and the failover counts requests that were already waiting during a failure as one failure, not several.
 - The signed connection makes each request's RSA signature in a worker thread, so signing no longer holds up the event loop.
 - New exceptions: `QueryError`, `NotRoutableError`, `NotAvailableError`.
 

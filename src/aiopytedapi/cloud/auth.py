@@ -13,7 +13,7 @@ Sign-in is two steps:
     # The user opens login.url, signs in, and pastes the tesla://auth/callback
     # URL the sign-in ends on.
     code = parse_callback(pasted, login.state)
-    async with new_client() as client:  # HTTP/2, TLS 1.2 at most
+    async with await open_client() as client:  # HTTP/2, TLS 1.2 at most
         token = await exchange_code(client, code, login.code_verifier)
 
 Tokens are data: :class:`OwnerToken` is returned and accepted, and the

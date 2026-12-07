@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Optional
 
 import pytest
@@ -196,6 +197,33 @@ async def test_tripped_din_comes_from_wifi(clock: Clock) -> None:
     await transport.get_din()
     assert await transport.get_din() == DIN
     assert wifi.din_calls == 2
+
+
+async def test_requests_caught_in_one_outage_count_once(clock: Clock) -> None:
+    lan, _, transport = pair()
+    await transport.get_din()
+    outage = asyncio.Event()
+
+    async def send(envelope: pb.MessageEnvelope, din: str, *, device: Any = None) -> pb.MessageEnvelope:
+        await outage.wait()
+        raise DOWN
+
+    lan.send = send  # type: ignore[method-assign]
+    # Three requests are on their way (or waiting their turn) when the
+    # home network drops.
+    tasks = [asyncio.create_task(transport.send(read(), DIN)) for _ in range(3)]
+    await asyncio.sleep(0)
+    clock.now += 5
+    outage.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(result, GatewayConnectionError) for result in results)
+    assert transport._failures == 1 and not transport.lan_failed
+    # Requests started after a counted failure count again: two more trip it.
+    for _ in range(2):
+        clock.now += 5
+        with pytest.raises(GatewayConnectionError):
+            await transport.send(read(), DIN)
+    assert transport.lan_failed
 
 
 async def test_late_failure_after_trip_is_ignored(clock: Clock) -> None:

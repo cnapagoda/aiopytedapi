@@ -15,11 +15,16 @@ from aiopytedapi.cloud import (
     CloudTokenMissingError,
     OwnerToken,
     load_token,
+    load_token_async,
     read_site_file,
+    read_site_file_async,
     read_token_cache,
     remove_token,
+    remove_token_async,
     save_token,
+    save_token_async,
     write_site_file,
+    write_site_file_async,
 )
 
 from .helpers import token
@@ -181,3 +186,17 @@ def test_site_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert read_site_file(SITE_FILE) == 7
     save_token(AUTH_FILE, "a@example.com", token())
     assert load_token(AUTH_FILE)[0] == "a@example.com"
+
+
+async def test_async_twins(tmp_path: Path) -> None:
+    auth, site = str(tmp_path / AUTH_FILE), str(tmp_path / SITE_FILE)
+    await save_token_async(auth, "user@example.com", token())
+    email, loaded, url = await load_token_async(auth)
+    assert email == "user@example.com" and url == "https://auth.tesla.com/"
+    assert loaded.refresh_token == token().refresh_token
+    assert load_token(auth)[0] == email
+    assert await remove_token_async(auth, email) is True
+    assert await remove_token_async(auth, email) is False
+    assert await read_site_file_async(site) is None
+    await write_site_file_async(site, 1234567890)
+    assert await read_site_file_async(site) == read_site_file(site) == 1234567890

@@ -148,12 +148,12 @@ from aiopytedapi.cloud import (
     OwnerApi,
     build_auth_url,
     exchange_code,
-    new_client,
+    open_client,
     parse_callback,
     register_key,
 )
 
-client = new_client()  # reads CA certificates: in Home Assistant, make it in an executor
+client = await open_client()  # built in a worker thread: safe on Home Assistant's event loop
 login = build_auth_url()
 # The user signs in at login.url and pastes the URL they land on:
 token = await exchange_code(client, parse_callback(pasted_url, login.state), login.code_verifier)

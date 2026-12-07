@@ -29,7 +29,7 @@ from typing import Optional
 
 from ._proto import tedapi_pb2 as pb
 from .exceptions import GatewayConnectionError
-from .transport import SignedTransport, Transport
+from .transport import SignedTransport, Transport, is_command
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,29 +40,11 @@ READY_SECONDS = 60.0
 #: The longest wait before retrying the home network (seconds).
 MAX_BACKOFF = 7680.0
 
-# Signed requests that only read.
-_READS = {
-    ("filestore", "readFileRequest"),
-    ("teg", "get_backup_events_request"),
-    ("teg", "get_delay_battery_calibration_status_request"),
-}
-
 
 def backoff(failures: int) -> float:
     """Seconds before retrying the home network after ``failures``
     consecutive failures: 60 s doubled per failure, at most about 2 hours."""
     return float(min(60 * (2**failures), MAX_BACKOFF))
-
-
-def is_command(envelope: pb.MessageEnvelope) -> bool:
-    """Whether ``envelope`` is a signed command that changes something."""
-    if envelope.deliveryChannel != pb.DELIVERY_CHANNEL_HERMES_COMMAND:
-        return False
-    payload = envelope.WhichOneof("payload")
-    if payload is None:
-        return False
-    message = getattr(envelope, payload).WhichOneof("message")
-    return (payload, message) not in _READS
 
 
 class FailoverTransport(Transport):
@@ -82,6 +64,7 @@ class FailoverTransport(Transport):
         self._failures = 0
         self._retry_at = 0.0
         self._ready_until = 0.0
+        self._last_failure_at = float("-inf")
         self._din: Optional[str] = None
 
     @property
@@ -107,12 +90,18 @@ class FailoverTransport(Transport):
         self._retry_at = time.monotonic() + wait
         return wait
 
-    def _record(self, ok: bool) -> None:
+    def _record(self, ok: bool, started: Optional[float] = None) -> None:
+        """Count a home-network request's outcome. A failed request that
+        ``started`` before the last counted failure was already on its way or
+        waiting then: it belongs to the same outage and isn't counted again."""
         if self._lan_failed:
             return  # the retry decides once tripped
         if ok:
             self._failures = 0
             return
+        if started is not None and started < self._last_failure_at:
+            return
+        self._last_failure_at = time.monotonic()
         self._failures += 1
         if self._failures >= TRIP_AFTER:
             wait = self._trip(self._failures)
@@ -188,10 +177,11 @@ class FailoverTransport(Transport):
             if is_command(envelope):
                 await self._ensure_ready(din)
             return await self.fallback.send(envelope, din, device=device)
+        started = time.monotonic()
         try:
             answer = await self.primary.send(envelope, din, device=device)
         except GatewayConnectionError:
-            self._record(False)
+            self._record(False, started)
             raise
         self._record(True)
         return answer

@@ -14,12 +14,14 @@ tokens saved by pypowerwall (or by an application that used it) keep working.
 * ``.pypowerwall.site``: the energy site ID as text, which pins cloud mode to
   one site.
 
-These helpers block (file I/O): run them in an executor from async code.
+These helpers block (file I/O). From async code use the ``*_async`` twins,
+which do the same work in a worker thread.
 Nothing here logs a token, an email or a site ID.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -132,13 +134,48 @@ def write_site_file(path: str, site_id: int) -> None:
     os.replace(tmp, path)
 
 
+# ── The same, off the event loop ─────────────────────────────────────
+
+
+async def load_token_async(path: str, email: str | None = None) -> tuple[str, OwnerToken, str]:
+    """:func:`load_token` in a worker thread."""
+    return await asyncio.to_thread(load_token, path, email)
+
+
+async def save_token_async(
+    path: str, email: str, token: OwnerToken | Mapping[str, Any], *, url: str = SSO_BASE_URL
+) -> None:
+    """:func:`save_token` in a worker thread."""
+    await asyncio.to_thread(lambda: save_token(path, email, token, url=url))
+
+
+async def remove_token_async(path: str, email: str) -> bool:
+    """:func:`remove_token` in a worker thread."""
+    return await asyncio.to_thread(remove_token, path, email)
+
+
+async def read_site_file_async(path: str) -> int | None:
+    """:func:`read_site_file` in a worker thread."""
+    return await asyncio.to_thread(read_site_file, path)
+
+
+async def write_site_file_async(path: str, site_id: int) -> None:
+    """:func:`write_site_file` in a worker thread."""
+    await asyncio.to_thread(write_site_file, path, site_id)
+
+
 __all__ = [
     "AUTH_FILE",
     "SITE_FILE",
     "load_token",
+    "load_token_async",
     "read_site_file",
+    "read_site_file_async",
     "read_token_cache",
     "remove_token",
+    "remove_token_async",
     "save_token",
+    "save_token_async",
     "write_site_file",
+    "write_site_file_async",
 ]

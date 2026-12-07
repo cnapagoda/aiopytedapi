@@ -15,6 +15,7 @@ need the signed connection and log a WARNING when they're sent.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -76,6 +77,7 @@ class TedapiClient:
     def __init__(self, transport: Transport, *, din: Optional[str] = None) -> None:
         self.transport = transport
         self._din = din
+        self._connect_lock = asyncio.Lock()
 
     @classmethod
     def signed(
@@ -122,11 +124,19 @@ class TedapiClient:
 
     async def connect(self) -> str:
         """Fetch the gateway's DIN (needed by every request) and return it."""
-        self._din = await self.transport.get_din()
-        return self._din
+        async with self._connect_lock:
+            self._din = await self.transport.get_din()
+            return self._din
+
+    async def _connected(self) -> str:
+        """The DIN, fetched once however many requests start together."""
+        async with self._connect_lock:
+            if self._din is None:
+                self._din = await self.transport.get_din()
+            return self._din
 
     async def _send(self, envelope: pb.MessageEnvelope, *, device: Optional[str] = None) -> pb.MessageEnvelope:
-        din = self._din if self._din is not None else await self.connect()
+        din = self._din if self._din is not None else await self._connected()
         envelope.recipient.din = din
         if device is None:
             return await self.transport.send(envelope, din)
@@ -449,7 +459,7 @@ class TedapiClient:
         readings every unit is listed with ``slot`` None. Read-only; both
         connections. See :class:`~aiopytedapi.inventory.BatteryInventory`."""
         config = await self.get_config()
-        din = self._din if self._din is not None else await self.connect()
+        din = self._din if self._din is not None else await self._connected()
         return BatteryInventory.from_payloads(config, gateway_din=din, components=components)
 
     # ── Network status ───────────────────────────────────────────────

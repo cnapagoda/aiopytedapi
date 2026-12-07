@@ -5,12 +5,12 @@ Ported to asyncio from pypowerwall (MIT, Jason A. Cox) and the TeslaPy it
 vendors (MIT, Tim Dorssers). Every network call goes through an
 :class:`httpx.AsyncClient` the caller provides, with a timeout. Tesla
 requires HTTP/2 here, so the client must have ``http2=True``: use
-:func:`new_client` (HTTP/2, TLS 1.2 at most via :func:`tesla_ssl_context`).
-Building a client reads CA certificates, so in Home Assistant make it in an
-executor. This package needs ``httpx[http2]``; the rest of aiopytedapi does
-not import it::
+:func:`open_client` or :func:`new_client` (HTTP/2, TLS 1.2 at most via :func:`tesla_ssl_context`).
+Building a client reads CA certificates: :func:`open_client` does that in a
+worker thread, so it is safe on Home Assistant's event loop. This package
+needs ``httpx[http2]``; the rest of aiopytedapi does not import it::
 
-    client = new_client()
+    client = await open_client()
     login = build_auth_url()
     # ... the user signs in at login.url and pastes the callback URL ...
     token = await exchange_code(client, parse_callback(pasted, login.state), login.code_verifier)
@@ -27,7 +27,7 @@ files. Errors derive from :class:`CloudError`, a
 
 from __future__ import annotations
 
-from ._http import new_client, tesla_ssl_context
+from ._http import new_client, open_client, tesla_ssl_context
 from .auth import (
     CLIENT_ID,
     REDIRECT_URI,
@@ -73,11 +73,16 @@ from .token_file import (
     AUTH_FILE,
     SITE_FILE,
     load_token,
+    load_token_async,
     read_site_file,
+    read_site_file_async,
     read_token_cache,
     remove_token,
+    remove_token_async,
     save_token,
+    save_token_async,
     write_site_file,
+    write_site_file_async,
 )
 
 __all__ = [
@@ -116,17 +121,23 @@ __all__ = [
     "key_state_name",
     "list_authorized_clients",
     "load_token",
+    "load_token_async",
     "looks_like_code_exchange_token",
     "new_client",
+    "open_client",
     "parse_callback",
     "read_site_file",
+    "read_site_file_async",
     "read_token_cache",
     "refresh_access_token",
     "refresh_session_token",
     "register_key",
     "remove_token",
+    "remove_token_async",
     "save_token",
+    "save_token_async",
     "tesla_ssl_context",
     "wait_for_key_state",
     "write_site_file",
+    "write_site_file_async",
 ]

@@ -12,6 +12,7 @@ body: they carry tokens and site IDs.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import ssl
@@ -51,13 +52,22 @@ def new_client(
     defaulting to :func:`tesla_ssl_context` (TLS 1.2 at most).
 
     Building it reads CA certificates (blocking): from an event loop that
-    must not block (Home Assistant), call it in an executor. The caller owns
-    the client and closes it (``await client.aclose()``)."""
+    must not block (Home Assistant), use :func:`open_client` instead. The
+    caller owns the client and closes it (``await client.aclose()``)."""
     return httpx.AsyncClient(
         http2=True,
         verify=tesla_ssl_context() if verify is None else verify,
         timeout=timeout,
     )
+
+
+async def open_client(
+    *, timeout: float = DEFAULT_CLIENT_TIMEOUT, verify: ssl.SSLContext | bool | None = None
+) -> httpx.AsyncClient:
+    """:func:`new_client` without blocking the event loop: the client (and
+    the TLS settings, which read the system's CA certificates) is built in a
+    worker thread. The caller owns the client and closes it."""
+    return await asyncio.to_thread(functools.partial(new_client, timeout=timeout, verify=verify))
 
 
 @dataclass(frozen=True)

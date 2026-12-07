@@ -6,6 +6,7 @@ import base64
 import hashlib
 import logging
 import ssl
+import threading
 import urllib.parse
 
 import httpx
@@ -26,6 +27,7 @@ from aiopytedapi.cloud import (
     exchange_code,
     looks_like_code_exchange_token,
     new_client,
+    open_client,
     parse_callback,
     refresh_access_token,
     refresh_session_token,
@@ -330,6 +332,25 @@ async def test_new_client() -> None:
         assert client._transport._pool._ssl_context is own  # type: ignore[attr-defined]
         assert client._transport._pool._http2 is True  # type: ignore[attr-defined]
         assert client.timeout.connect == 5
+    finally:
+        await client.aclose()
+
+
+async def test_open_client_builds_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    built_in: list[int] = []
+    real = httpx.AsyncClient
+
+    def recording(**kwargs: object) -> httpx.AsyncClient:
+        built_in.append(threading.get_ident())
+        return real(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", recording)
+    client = await open_client(timeout=7)
+    try:
+        assert built_in and built_in[0] != threading.get_ident()
+        assert client._transport._pool._ssl_context is tesla_ssl_context()  # type: ignore[attr-defined]
+        assert client._transport._pool._http2 is True  # type: ignore[attr-defined]
+        assert client.timeout.read == 7
     finally:
         await client.aclose()
 

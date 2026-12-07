@@ -26,7 +26,7 @@ from aiopytedapi import (
     WifiTransport,
 )
 from aiopytedapi._proto import tedapi_pb2 as pb
-from aiopytedapi.transport import decompress, signature_payload
+from aiopytedapi.transport import RequestGate, decompress, signature_payload
 
 from .conftest import DIN, HOST
 from .fakes import Answer, FakeSession
@@ -348,3 +348,76 @@ async def test_signature_is_made_off_the_event_loop(mock_http: FakeSession, monk
     mock_http.add("POST", V1R, body=answer.SerializeToString())
     await transport.send(pb.MessageEnvelope(), DIN)
     assert threads and threads[0] != threading.get_ident()
+
+
+# ── One request at a time, commands first ───────────────────────────
+
+
+async def test_gate_gives_a_waiting_command_the_next_turn() -> None:
+    gate = RequestGate()
+    order: list[str] = []
+
+    async def request(name: str, command: bool, started: asyncio.Event | None = None) -> None:
+        async with gate.hold(command):
+            order.append(name)
+            if started is not None:
+                started.set()
+                await release.wait()
+
+    release, running = asyncio.Event(), asyncio.Event()
+    tasks = [asyncio.create_task(request("first read", False, running))]
+    await running.wait()
+    for name, command in (("read 2", False), ("read 3", False), ("command 1", True), ("command 2", True)):
+        tasks.append(asyncio.create_task(request(name, command)))
+        await asyncio.sleep(0)
+    assert gate.waiting == 4
+    release.set()
+    await asyncio.gather(*tasks)
+    # The read already with the gateway finishes; then commands, then reads, each in order.
+    assert order == ["first read", "command 1", "command 2", "read 2", "read 3"]
+    assert gate.waiting == 0
+    async with gate.hold():  # free again
+        pass
+
+
+async def test_gate_survives_cancelled_waiters() -> None:
+    gate = RequestGate()
+    order: list[str] = []
+
+    async def request(name: str) -> None:
+        async with gate.hold():
+            order.append(name)
+
+    async with gate.hold():
+        waiting = asyncio.create_task(request("cancelled while waiting"))
+        handed = asyncio.create_task(request("cancelled as its turn came"))
+        last = asyncio.create_task(request("last"))
+        await asyncio.sleep(0)
+        waiting.cancel()
+        await asyncio.sleep(0)
+        assert gate.waiting == 2
+    # The gate is released: "handed" has the turn but hasn't run yet.
+    handed.cancel()
+    await asyncio.gather(waiting, handed, last, return_exceptions=True)
+    assert order == ["last"]
+    assert gate.waiting == 0
+    async with gate.hold(True):
+        pass
+
+
+async def test_signed_transport_queues_commands_ahead_of_reads(mock_http: FakeSession, key: RsaKey) -> None:
+    transport = SignedTransport(mock_http, HOST, key)
+    seen: list[bool] = []
+    hold = transport._gate.hold
+
+    def recording_hold(command: bool = False):  # type: ignore[no-untyped-def]
+        seen.append(command)
+        return hold(command)
+
+    transport._gate.hold = recording_hold  # type: ignore[method-assign]
+    command = pb.MessageEnvelope(deliveryChannel=pb.DELIVERY_CHANNEL_HERMES_COMMAND)
+    command.teg.cancel_manual_backup_event_request.SetInParent()
+    for envelope in (request_envelope(), command):
+        mock_http.post(V1R, body=routable(answer_envelope().SerializeToString()))
+        await transport.send(envelope, DIN)
+    assert seen == [False, True]
