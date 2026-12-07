@@ -39,6 +39,9 @@ classifiers = [
 # need HTTP/2, which aiohttp doesn't speak.
 cloud = ["httpx[http2]>=0.27"]
 
+[project.scripts]
+aiopytedapi = "aiopytedapi.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/cnapagoda/aiopytedapi"
 Issues = "https://github.com/cnapagoda/aiopytedapi/issues"

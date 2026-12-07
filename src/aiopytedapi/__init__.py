@@ -54,6 +54,7 @@ from .native import NativeApi
 from .powerwall import Powerwall
 from .queries import QueryRole
 from .scan import FoundGateway
+from .snapshot import Capabilities, EnergyCounters, Feature, GridState, SiteSnapshot
 from .transport import WIFI_HOST, SignedTransport, Transport, WifiTransport
 
 try:
@@ -71,13 +72,17 @@ __all__ = [
     "BatteryInventory",
     "BatteryUnit",
     "CalibrationDelayStatus",
+    "Capabilities",
     "CellularInfo",
+    "EnergyCounters",
     "FailoverTransport",
+    "Feature",
     "FoundGateway",
     "GatewayAuthError",
     "GatewayBusyError",
     "GatewayConnectionError",
     "GatewayRejectedError",
+    "GridState",
     "IPv4Settings",
     "IslandModeResult",
     "KeyNotAuthorizedError",
@@ -98,6 +103,7 @@ __all__ = [
     "SignedConnectionRequired",
     "SignedTransport",
     "SiteLimits",
+    "SiteSnapshot",
     "SystemInfo",
     "TedapiClient",
     "TedapiError",

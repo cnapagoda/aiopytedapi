@@ -81,6 +81,7 @@ asyncio.run(main())
 
 | | Methods |
 |---|---|
+| At a glance | `snapshot()` (typed), `capabilities()`, `diagnostics()` (masked) |
 | Classic local API | `poll(path)`: `/api/meters/aggregates`, `/api/status`, `/api/system_status`, `/api/system_status/soe`, `/api/system_status/grid_status`, `/api/operation`, `/api/site_info`, `/api/site_info/site_name`, and pypowerwall's placeholders for the rest |
 | Readings | `power()`, `level()`, `grid_status()`, `vitals()`, `status()`, `system_status()`, `alerts()`, `get_time_remaining()`, `version()`, `din()`, `uptime()`, `get_pw3_vitals()` |
 | Settings | `get_reserve()`, `set_reserve()`, `get_mode()`, `set_mode()`, `set_operation()`, `get_grid_charging()`, `set_grid_charging()`, `get_grid_export()`, `set_grid_export()`, `get_config()`, `write_config()` |
@@ -96,6 +97,27 @@ asyncio.run(main())
 - **Differences from pypowerwall**: failures raise instead of returning `None`, `go_off_grid()` without `confirm=True` raises `ValueError`, and there is no cloud fallback inside `Powerwall` (use `aiopytedapi.cloud`).
 
 The functions `Powerwall` builds its answers with take the gateway data as arguments and do no I/O: `local_api`, `readings`, `vitals`, `meters` and `config_updates`.
+
+### For applications: snapshot, capabilities, diagnostics
+
+An application that isn't moving over from pypowerwall doesn't need the classic API shapes:
+
+```python
+from aiopytedapi import Feature, GridState
+
+site = await powerwall.snapshot()  # one typed reading
+print(site.grid_power, site.battery_level_app, site.grid_state is GridState.ON_GRID)
+
+caps = await powerwall.capabilities()  # what this connection can do
+if caps.supports(Feature.BATTERY_DISPATCH):
+    ...
+
+report = await powerwall.diagnostics()  # for a support request, identifiers masked
+```
+
+- **`SiteSnapshot`**: power in W (`grid_power` positive importing, negative exporting; `battery_power` positive discharging, negative charging; `solar_power`; `home_power`), `battery_level` and `battery_level_app` in %, `energy_remaining` and `energy_capacity` in Wh, `hours_remaining`, `grid_state`, `reserve`, `mode`, `grid_charging`, `grid_export`, `alerts`, `firmware`, and the lifetime counters in `energy` (Wh) when the gateway serves them. A value the gateway didn't report is `None`, never 0. `snapshot(alerts=False)` skips the vitals, a lighter read. `to_dict()` gives JSON-ready values.
+- **`Capabilities`**: the connection (`"signed"` or `"gateway_wifi"`), `can_control`, `powerwall3`, `battery_count` and a set of `Feature`s. It reflects the connection and the hardware; a firmware can still refuse a listed feature with `NotSupportedError`. Nothing is sent to the gateway to try a feature.
+- **`diagnostics()`**: the snapshot, capabilities, firmware, config.json and status, with serial numbers, DINs, the site name, passwords and network identifiers replaced by numbered placeholders, so a dump still shows which device is which. `aiopytedapi.diagnostics.redact()` does the same for any gateway data. Masking goes by key names and the shape of Tesla's identifiers: read a dump before you publish it.
 
 ## TedapiClient
 
@@ -153,18 +175,39 @@ from aiopytedapi.cloud import (
     parse_callback,
     register_key,
 )
+from aiopytedapi.cloud.token_file import save_token_async
+
+
+async def save(token):  # called with each refreshed token
+    await save_token_async(".pypowerwall.auth", email, token)
+
 
 client = await open_client()  # built in a worker thread: safe on Home Assistant's event loop
 login = build_auth_url()
 # The user signs in at login.url and pastes the URL they land on:
 token = await exchange_code(client, parse_callback(pasted_url, login.state), login.code_verifier)
-api = OwnerApi(client, token, on_token_update=save_token)
+api = OwnerApi(client, token, on_token_update=save)  # an async function is awaited
 site = EnergySiteClient(api)
 await site.set_storm_watch(True)
 state = await register_key(api, (await site.connect()).site_id, key)
 ```
 
-Unless Tesla verifies the key at once (`register_key` returns 3), approve it within about 10 minutes: switch a Powerwall 3's On/Off switch off and back on. `wait_for_key_state()` asks Tesla until the key is verified, times out or is removed. `aiopytedapi.cloud.token_file` reads and writes pypowerwall's `.pypowerwall.auth` and `.pypowerwall.site` files. Its functions have `*_async` twins (`load_token_async()`, `save_token_async()`, `remove_token_async()`, `read_site_file_async()`, `write_site_file_async()`) that do the file work in a worker thread. `on_token_update` is called on the event loop, so don't write a file in it directly: start a task that awaits `save_token_async()`.
+Unless Tesla verifies the key at once (`register_key` returns 3), approve it within about 10 minutes: switch a Powerwall 3's On/Off switch off and back on. `wait_for_key_state()` asks Tesla until the key is verified, times out or is removed. `aiopytedapi.cloud.token_file` reads and writes pypowerwall's `.pypowerwall.auth` and `.pypowerwall.site` files. Its functions have `*_async` twins (`load_token_async()`, `save_token_async()`, `remove_token_async()`, `read_site_file_async()`, `write_site_file_async()`) that do the file work in a worker thread. `on_token_update` may be a plain or an async function; it runs on the event loop, so save the token from an async one that awaits `save_token_async()`.
+
+## Command line
+
+Installing the package adds an `aiopytedapi` command (also `python -m aiopytedapi`) for scripts and for tools that aren't written in Python. It only reads: no command changes a setting. Answers are JSON.
+
+```bash
+aiopytedapi scan 192.168.1.0/24
+export AIOPYTEDAPI_GW_PWD=...                 # the gateway Wi-Fi password
+aiopytedapi snapshot                          # Gateway Wi-Fi, 192.168.91.1
+aiopytedapi --host 192.168.1.50 --key tedapi_rsa_private.pem snapshot --no-alerts
+aiopytedapi capabilities
+aiopytedapi diagnostics > powerwall-diagnostics.json
+```
+
+`--key` uses the signed connection, with the customer password from `--password` or `AIOPYTEDAPI_PASSWORD` (else the last 5 characters of the Wi-Fi password). Prefer the environment variables to `--gw-pwd` and `--password`: other users of the machine can see command-line arguments. The exit status is 1 when the gateway can't be read.
 
 ## Finding the gateway
 

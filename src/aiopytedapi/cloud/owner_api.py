@@ -15,9 +15,10 @@ saved. Nothing here logs a token, an email, a URL or a site ID.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Mapping, Optional, Union
 
 import httpx
 
@@ -40,9 +41,10 @@ DEFAULT_USER_AGENT = "aiopytedapi"
 DEFAULT_TIMEOUT = 10.0
 _BUSY = (429, 503)
 
-#: Called with each refreshed token, to save it. It runs in the event loop:
-#: hand file I/O to an executor.
-TokenCallback = Callable[[OwnerToken], None]
+#: Called with each refreshed token, to save it. It may be a plain function
+#: or an async one, which is awaited. Either runs in the event loop: do file
+#: I/O in an async one (such as ``save_token_async``).
+TokenCallback = Callable[[OwnerToken], Union[Awaitable[None], None]]
 
 
 @dataclass(frozen=True, repr=False)
@@ -93,7 +95,7 @@ class OwnerApi:
     ``token`` is an :class:`OwnerToken` (or a bare access token string, which
     can't be refreshed). ``sso_base_url`` is where it is refreshed: the
     ``url`` saved with it. ``on_token_update`` is told about every refreshed
-    token. ``client`` must speak HTTP/2 (see
+    token (an async function is awaited). ``client`` must speak HTTP/2 (see
     :func:`~aiopytedapi.cloud.new_client`); it is the caller's and is never
     closed here.
     """
@@ -139,7 +141,9 @@ class OwnerApi:
         self._token = token
         _LOGGER.debug("Refreshed the Owner API access token")
         if self._on_token_update is not None:
-            self._on_token_update(token)
+            pending = self._on_token_update(token)
+            if inspect.isawaitable(pending):
+                await pending
         return token
 
     async def refresh(self) -> OwnerToken:

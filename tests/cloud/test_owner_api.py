@@ -71,6 +71,19 @@ async def test_401_refreshes_and_retries(mock_http: MockTesla) -> None:
     assert saved == [api.token]
 
 
+async def test_async_token_callback_is_awaited(mock_http: MockTesla) -> None:
+    saved: list[OwnerToken] = []
+
+    async def save(token: OwnerToken) -> None:
+        await asyncio.sleep(0)
+        saved.append(token)
+
+    mock_http.post(TOKEN_URL, payload={"access_token": "AT2", "expires_in": 60})
+    api = make_api(mock_http, on_token_update=save)
+    token = await api.refresh()
+    assert saved == [token]
+
+
 async def test_401_twice(mock_http: MockTesla) -> None:
     mock_http.get(PRODUCTS, status=401, payload={"error": "invalid_token"})
     mock_http.get(PRODUCTS, status=401)

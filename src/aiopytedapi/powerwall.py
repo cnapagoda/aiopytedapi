@@ -47,10 +47,12 @@ import aiohttp
 
 from . import config_updates, readings
 from .client import TedapiClient
+from .diagnostics import redact
 from .exceptions import GatewayBusyError, TedapiError
 from .failover import FailoverTransport, backoff
 from .keys import RsaKey
 from .local_api import (
+    _lookup,
     api_operation,
     api_site_info,
     api_site_info_site_name,
@@ -63,8 +65,14 @@ from .local_api import (
 from .local_api_stubs import STUB_ENDPOINTS, stub_endpoint
 from .meters import aggregate_neurio_data, derive_meter_config, has_remote_meter, remote_meter_readings
 from .native import NativeApi
+from .snapshot import Capabilities, SiteSnapshot
 from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
 from .vitals import build_blocks, build_pw3_vitals, build_vitals, gateway_uptime
+
+try:
+    from ._version import __version__
+except ImportError:  # pragma: no cover - only in an unbuilt checkout
+    __version__ = "0.0.0"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -446,6 +454,69 @@ class Powerwall:
     async def get_time_remaining(self, force: bool = False) -> Optional[float]:
         """Backup time left in hours at the current home load."""
         return readings.time_remaining(await self.get_status(force))
+
+    # ── The site at a glance ────────────────────────────────────────
+
+    async def snapshot(self, alerts: bool = True, force: bool = False) -> SiteSnapshot:
+        """One typed reading of the site: power flows, battery charge, grid
+        state, settings, alerts and firmware version (see
+        :class:`~aiopytedapi.SiteSnapshot` for units and signs). Without
+        ``alerts`` the vitals aren't read, which spares the gateway its
+        largest query on most sites."""
+        status = await self.get_status(force)
+        config = await self.get_config(force)
+        aggregates = await self._meters_aggregates(force)
+        return SiteSnapshot.from_payloads(
+            status,
+            config,
+            aggregates,
+            alerts=await self.alerts(force=force) if alerts else None,
+            firmware=_lookup(await self.get_firmware(force), ("system", "version", "text")),
+            native_aggregates=await self.get_native_meters_aggregates(force),
+        )
+
+    async def capabilities(self, force: bool = False) -> Capabilities:
+        """What this connection to this site can do (see
+        :class:`~aiopytedapi.Capabilities`). Nothing is sent to the gateway
+        to try a feature: config.json and the lifetime counters are read."""
+        signed = self.tedapi_mode == MODE_V1R
+        return Capabilities.build(
+            await self.get_config(force),
+            signed=signed,
+            follower_readings=not signed or self._follower_transport is not None,
+            lifetime_counters=await self.get_native_meters_aggregates(force) is not None,
+            wifi_failover=isinstance(self.client.transport, FailoverTransport),
+        )
+
+    async def diagnostics(self) -> Dict[str, Any]:
+        """The site's data for a support request, with serial numbers, DINs,
+        the site name and other identifying values masked (see
+        :func:`aiopytedapi.diagnostics.redact`). A part that can't be read is
+        listed under ``errors`` instead. Read it before publishing it."""
+        report: Dict[str, Any] = {"library": __version__, "connection": self.tedapi_mode, "lan_failed": self.lan_failed}
+        errors: Dict[str, str] = {}
+
+        async def snapshot() -> Dict[str, Any]:
+            return (await self.snapshot()).to_dict()
+
+        async def capabilities() -> Dict[str, Any]:
+            return (await self.capabilities()).to_dict()
+
+        parts: Dict[str, Callable[[], Awaitable[Any]]] = {
+            "capabilities": capabilities,
+            "snapshot": snapshot,
+            "firmware": self.get_firmware,
+            "config": self.get_config,
+            "status": self.get_status,
+        }
+        for name, read in parts.items():
+            try:
+                report[name] = await read()
+            except TedapiError as err:
+                errors[name] = f"{type(err).__name__}: {err}"
+        report["errors"] = errors
+        secrets = [self.client.din] if self.client.din else []
+        return redact(report, secrets=secrets)  # type: ignore[no-any-return]
 
     # ── Settings ────────────────────────────────────────────────────
 
