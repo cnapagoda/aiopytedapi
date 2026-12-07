@@ -265,6 +265,7 @@ async def test_no_backup_events() -> None:
 
 
 async def test_schedule_max_backup(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
     cancel_ack = answer_with(lambda e: e.teg.cancel_manual_backup_event_response.SetInParent())
     schedule_ack = answer_with(lambda e: e.teg.schedule_manual_backup_event_response.SetInParent())
     transport = FakeTransport(cancel_ack, schedule_ack)
@@ -380,6 +381,7 @@ def dispatch_ack() -> pb.MessageEnvelope:
     [(-500, "2a10aa020d120b090000000000407fc0101e"), (5000, "2a10aa020d120b09000000000088b340101e")],
 )
 async def test_dispatch_matches_pypowerwall(watts: int, tail: str, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
     transport = FakeTransport(dispatch_ack())
     await TedapiClient(transport).dispatch_battery_power(watts, 30)
     assert transport.sent[0].SerializeToString().hex() == COMMAND_PREFIX + tail
@@ -387,6 +389,7 @@ async def test_dispatch_matches_pypowerwall(watts: int, tail: str, caplog: pytes
 
 
 async def test_dispatch_hold_and_resume(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
     transport = FakeTransport(dispatch_ack(), dispatch_ack())
     client = TedapiClient(transport)
     await client.dispatch_battery_power(0, 10)

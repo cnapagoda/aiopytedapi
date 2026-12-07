@@ -368,18 +368,36 @@ class SignedTransport(Transport):
                 name = f"UNKNOWN ({fault})"
             raise MessageFaultError(name)
         inner = routable.protobuf_message_as_bytes
-        if b"authorization not verified" in body.lower():
-            raise KeyPendingVerificationError(
-                "the key is registered but not verified yet: toggle the Powerwall's On/Off switch", self.key.fingerprint
-            )
+        pending = KeyPendingVerificationError(
+            "the key is registered but not verified yet: toggle the Powerwall's On/Off switch", self.key.fingerprint
+        )
+        # The gateway says so in plain text, as the payload or beside it. The
+        # same words inside a real answer (a Wi-Fi name, a key's description)
+        # mean nothing.
+        outside = body.replace(inner, b"") if inner else body
+        if _NOT_VERIFIED in outside.lower():
+            raise pending
         if not inner:
             raise KeyNotAuthorizedError("the gateway answered with no data (key not accepted?)", self.key.fingerprint)
+        said_in_payload = _NOT_VERIFIED in inner.lower()
+        if said_in_payload and _is_text(inner):
+            raise pending
         envelope = pb.MessageEnvelope()
         try:
             envelope.ParseFromString(inner)
         except DecodeError as err:
+            if said_in_payload:
+                raise pending from err
             raise UnexpectedResponseError("the gateway's answer could not be decoded") from err
         return envelope
+
+
+_NOT_VERIFIED = b"authorization not verified"
+
+
+def _is_text(data: bytes) -> bool:
+    """Whether ``data`` is a line of plain text, not a protobuf message."""
+    return all(byte in (9, 10, 13) or 32 <= byte < 127 for byte in data)
 
 
 class WifiTransport(Transport):

@@ -251,7 +251,7 @@ class TedapiClient:
         if not updates:
             raise ValueError("no config values to update")
         self._require_signed("writing the config")
-        _LOGGER.warning("Writing config.json: %s", ", ".join(sorted(updates)))
+        _LOGGER.info("Writing config.json: %s", ", ".join(sorted(updates)))
         return await self._update_config(dict(updates), "writing the config")
 
     # ── Live data (signed queries) ───────────────────────────────────
@@ -341,7 +341,7 @@ class TedapiClient:
         envelope = self._command_envelope()
         envelope.teg.cancel_manual_backup_event_request.SetInParent()
         self._reply(await self._send(envelope), "teg", "cancel_manual_backup_event_response", "cancelling max backup")
-        _LOGGER.warning("Cancelled max backup")
+        _LOGGER.info("Cancelled max backup")
 
     async def schedule_max_backup(self, duration_seconds: int = 7200) -> None:
         """Hold the battery full (max backup) from now for
@@ -363,7 +363,7 @@ class TedapiClient:
         info.duration_seconds = duration
         info.priority = MAX_PRIORITY
         self._reply(await self._send(envelope), "teg", "schedule_manual_backup_event_response", "scheduling max backup")
-        _LOGGER.warning("Scheduled max backup for %d s", duration)
+        _LOGGER.info("Scheduled max backup for %d s", duration)
 
     # ── Island mode (off-grid) ───────────────────────────────────────
 
@@ -433,7 +433,7 @@ class TedapiClient:
         command.duration_seconds = duration_seconds
         self._reply(await self._send(envelope), "teg", "dispatch_battery_power_response", "battery dispatch")
         action = "discharge" if power_watts > 0 else "charge" if power_watts < 0 else "hold"
-        _LOGGER.warning(
+        _LOGGER.info(
             "Battery dispatch accepted: %s %g W for %d s. A dispatch overrides the backup reserve and grid "
             "export settings and could void your warranty.",
             action,
@@ -448,7 +448,7 @@ class TedapiClient:
         envelope = self._command_envelope()
         envelope.teg.dispatch_battery_power_request.resume_device_mode.SetInParent()
         self._reply(await self._send(envelope), "teg", "dispatch_battery_power_response", "resuming battery operation")
-        _LOGGER.warning("Battery operation resumed")
+        _LOGGER.info("Battery operation resumed")
 
     # ── Battery inventory ────────────────────────────────────────────
 
@@ -566,7 +566,7 @@ class TedapiClient:
         agreement: don't raise or remove it unless you're allowed to."""
         value = import_limit_value(kilowatts)
         self._require_signed("setting the import limit")
-        _LOGGER.warning("Setting the site import limit to %s kW", "none" if kilowatts is None else kilowatts)
+        _LOGGER.info("Setting the site import limit to %s kW", "none" if kilowatts is None else kilowatts)
         config = await self._update_config({f"site_info.{IMPORT_LIMIT_KEY}": value}, "setting the import limit")
         return SiteLimits.from_config(config)
 
@@ -579,7 +579,7 @@ class TedapiClient:
         you're allowed to."""
         value = export_limit_value(kilowatts)
         self._require_signed("setting the export limit")
-        _LOGGER.warning("Setting the site export limit to %s kW", "none" if kilowatts is None else kilowatts)
+        _LOGGER.info("Setting the site export limit to %s kW", "none" if kilowatts is None else kilowatts)
         config = await self._update_config({f"site_info.{EXPORT_LIMIT_KEY}": value}, "setting the export limit")
         return SiteLimits.from_config(config)
 
@@ -612,7 +612,7 @@ class TedapiClient:
         self._require_signed("delaying the battery calibration")
         envelope = self._command_envelope()
         envelope.teg.delay_battery_calibration_request.delay_hours = delay_hours
-        _LOGGER.warning("Delaying the battery calibration by %d h", delay_hours)
+        _LOGGER.info("Delaying the battery calibration by %d h", delay_hours)
         self._reply(
             await self._send(envelope), "teg", "delay_battery_calibration_response", "delaying the battery calibration"
         )
