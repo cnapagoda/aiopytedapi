@@ -186,7 +186,16 @@ def test_capabilities_build_from_odd_configs() -> None:
 
 
 def test_sensitive_keys() -> None:
-    for name in ("vin", "din", "serialNumber", "device_serial", "packageSerialNumber", "gw_pwd", "site_name"):
+    for name in (
+        "vin",
+        "din",
+        "serialNumber",
+        "device_serial",
+        "packageSerialNumber",
+        "gw_pwd",
+        "site_name",
+        "customer_id",
+    ):
         assert is_sensitive_key(name), name
     for name in ("sessionId", "longFormDeviceID", "wifi_ssid", "MACAddress", "ip_address", "access_token"):
         assert is_sensitive_key(name), name

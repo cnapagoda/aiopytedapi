@@ -401,6 +401,7 @@ class Powerwall:
             "/api/operation": self._from_config(api_operation),
             "/api/site_info": self._from_config(api_site_info),
             "/api/site_info/site_name": self._from_config(api_site_info_site_name),
+            "/vitals": self.vitals,
         }
         if api in builders:
             return await builders[api](force)

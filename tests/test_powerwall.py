@@ -340,6 +340,9 @@ async def test_stub_and_unknown_paths(pw2: Powerwall) -> None:
     assert await pw2.poll("/api/solar_powerwall") == {}
     assert await pw2.poll("/api/meters/readings") == "TIMEOUT!"
     assert await pw2.poll("/api/nothing") == {"ERROR": "Unknown API: /api/nothing"}
+    polled, direct = await pw2.poll("/vitals"), await pw2.vitals()
+    assert polled.pop("VITALS")["text"] == direct.pop("VITALS")["text"]
+    assert polled == direct
     assert await pw2.poll() == EXPECTED["/api/site_info/site_name"]
 
 

@@ -46,7 +46,17 @@ SENSITIVE_WORDS = frozenset(
 )
 #: Whole key names (lower case, without separators) that are masked.
 SENSITIVE_KEYS = frozenset(
-    {"sitename", "sessionid", "siteid", "energysiteid", "longformdeviceid", "publickey", "ipaddress", "hostname"}
+    {
+        "sitename",
+        "sessionid",
+        "siteid",
+        "energysiteid",
+        "customerid",
+        "longformdeviceid",
+        "publickey",
+        "ipaddress",
+        "hostname",
+    }
 )
 
 _WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")

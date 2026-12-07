@@ -82,7 +82,7 @@ asyncio.run(main())
 | | Methods |
 |---|---|
 | At a glance | `snapshot()` (typed), `capabilities()`, `diagnostics()` (masked) |
-| Classic local API | `poll(path)`: `/api/meters/aggregates`, `/api/status`, `/api/system_status`, `/api/system_status/soe`, `/api/system_status/grid_status`, `/api/operation`, `/api/site_info`, `/api/site_info/site_name`, and pypowerwall's placeholders for the rest |
+| Classic local API | `poll(path)`: `/api/meters/aggregates`, `/api/status`, `/api/system_status`, `/api/system_status/soe`, `/api/system_status/grid_status`, `/api/operation`, `/api/site_info`, `/api/site_info/site_name`, `/vitals`, and pypowerwall's placeholders for the rest |
 | Readings | `power()`, `level()`, `grid_status()`, `vitals()`, `status()`, `system_status()`, `alerts()`, `get_time_remaining()`, `version()`, `din()`, `uptime()`, `get_pw3_vitals()` |
 | Settings | `get_reserve()`, `set_reserve()`, `get_mode()`, `set_mode()`, `set_operation()`, `get_grid_charging()`, `set_grid_charging()`, `get_grid_export()`, `set_grid_export()`, `get_config()`, `write_config()` |
 | Commands (signed) | `schedule_max_backup()`, `cancel_max_backup()`, `get_backup_events()`, `go_off_grid(confirm=True)`, `request_black_start(confirm=True)`, `reconnect_grid()`, `dispatch_battery_power()`, `resume_battery_operation()` |

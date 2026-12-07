@@ -25,7 +25,7 @@ Everything the Powerwall TEDAPI integration used pypowerwall for, ported to asyn
 - **For applications** (Home Assistant and other energy managers), on `Powerwall`:
   - `snapshot()` returns a typed `SiteSnapshot`: the four power flows with fixed signs, battery level and energy, grid state, settings, alerts, firmware and the lifetime counters. A value the gateway didn't report is `None`, never 0.
   - `capabilities()` returns `Capabilities`: the connection, whether it can control, Powerwall 3 or not, and a set of `Feature`s. It reflects the connection and the hardware, not the firmware.
-  - `diagnostics()` returns the site's data with serial numbers, DINs, the site name, passwords and network identifiers masked; `aiopytedapi.diagnostics.redact()` masks any gateway data.
+  - `diagnostics()` returns the site's data with serial numbers, DINs, the site name, the customer id, passwords and network identifiers masked; `aiopytedapi.diagnostics.redact()` masks any gateway data.
 - **Command line**: `aiopytedapi` (or `python -m aiopytedapi`) with `scan`, `snapshot`, `capabilities` and `diagnostics`. Read-only, JSON answers.
 - `OwnerApi`'s `on_token_update` may be an async function, which is awaited, so a refreshed token can be saved without blocking the event loop.
 - New exceptions: `QueryError`, `NotRoutableError`, `NotAvailableError`.
