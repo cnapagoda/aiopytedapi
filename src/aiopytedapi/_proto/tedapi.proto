@@ -230,9 +230,22 @@ message CommonMessages {
   oneof message {
     // common.error_response (field 1), per tesla-protocol common.proto.
     CommonAPIErrorResponse error_response = 1;
+    // System info (firmware version). See "System info" below.
+    CommonAPIGetSystemInfoRequest get_system_info_request = 2;
+    CommonAPIGetSystemInfoResponse get_system_info_response = 3;
     // Networking status (read-only). See "Networking status" below.
     CommonAPIGetNetworkingStatusRequest get_networking_status_request = 22;
     CommonAPIGetNetworkingStatusResponse get_networking_status_response = 23;
+    // Read-only checks. See "Internet check, update check, Wi-Fi scan and
+    // cellular info" below.
+    CommonAPIWifiScanRequest wifi_scan_request = 10;
+    CommonAPIWifiScanResponse wifi_scan_response = 11;
+    CommonAPICheckForUpdateRequest check_for_update_request = 14;
+    CommonAPICheckForUpdateResponse check_for_update_response = 15;
+    CommonAPIGetCellularInfoRequest get_cellular_info_request = 24;
+    CommonAPIGetCellularInfoResponse get_cellular_info_response = 25;
+    CommonAPICheckInternetRequest check_internet_request = 30;
+    CommonAPICheckInternetResponse check_internet_response = 31;
   }
 }
 
@@ -244,6 +257,71 @@ message CommonAPIErrorResponse {
 message CommandStatus {
   int32 code = 1;
   string message = 2;
+}
+
+// -------------------------------------------------------------------
+// System info (CommonMessages fields 2/3) -- read-only.
+//
+// The gateway's firmware version, DIN, part and serial number, and its
+// radios' regulatory identity. This is pypowerwall's legacy
+// ``firmware.request`` / ``firmware.system`` exchange (MessageEnvelope field
+// 4, FirmwareType fields 2/3), which has the same wire layout as these
+// CommonMessages fields: the request is an empty field 2. Field names follow
+// pypowerwall's V2024_06 tedapi.proto. Answered on both transports.
+// -------------------------------------------------------------------
+
+message CommonAPIGetSystemInfoRequest {}
+
+message CommonAPIGetSystemInfoResponse {
+  EcuId gateway                     = 1;
+  string din                        = 2;
+  FirmwareVersion version           = 3;
+  SystemUpdate system_update        = 5;
+  int32 device_type                 = 6;
+  RadioDevices wireless             = 7;
+  bytes installed_firmware_signature = 8;
+  bytes offline_firmware_signature   = 9;
+}
+
+message EcuId {
+  string part_number   = 1;
+  string serial_number = 2;
+}
+
+message FirmwareVersion {
+  string text  = 1;
+  bytes githash = 2;
+}
+
+message SystemUpdate {
+  int32 handshake_result                         = 1;
+  int32 update_status                            = 2;
+  FirmwareVersion server_staged_version          = 3;
+  uint64 total_bytes                             = 4;
+  uint64 bytes_offset                            = 5;
+  uint64 estimated_bytes_per_second              = 6;
+  uint64 last_handshake_timestamp                = 7;
+  int32 last_update_result                       = 8;
+  repeated ServerStagedPackage server_staged_packages = 9;
+  bool is_sideloading                            = 10;
+}
+
+message ServerStagedPackage {
+  string download_url                   = 1;
+  uint64 package_id                     = 2;
+  bytes package_signature               = 3;
+  FirmwareVersion server_staged_version = 4;
+}
+
+message RadioDevices {
+  repeated RadioDevice device = 1;
+}
+
+message RadioDevice {
+  google.protobuf.StringValue company = 1;
+  google.protobuf.StringValue model   = 2;
+  google.protobuf.StringValue fcc_id  = 3;
+  google.protobuf.StringValue ic      = 4;
 }
 
 // -------------------------------------------------------------------
@@ -360,6 +438,53 @@ message Rssi {
   google.protobuf.UInt32Value signal_strength_percent = 2;
 }
 
+// Internet check, update check, Wi-Fi scan and cellular info (CommonMessages
+// fields 30/31, 14/15, 10/11 and 24/25), per tesla-protocol common_api.proto.
+// The internet check answered on a Powerwall 3 (firmware 26.34.3, 2026-11-14)
+// and the cellular info was "not implemented" there; the update check and the
+// Wi-Fi scan are not hardware-validated by this library.
+message CommonAPICheckInternetRequest {}
+
+message CommonAPICheckInternetResponse {
+  NetworkInterface wifi = 1;
+  NetworkInterface eth = 2;
+  NetworkInterface gsm = 3;
+}
+
+message CommonAPICheckForUpdateRequest {
+  bool download_if_available = 1;
+}
+
+message CommonAPICheckForUpdateResponse {}
+
+message CommonAPIWifiScanRequest {
+  uint32 max_scan_duration_s = 1;
+  repeated WifiNetworkSecurityType desired_security_types = 2;
+  uint32 maximum_total_aps = 3;
+}
+
+message CommonAPIWifiScanResponse {
+  repeated WifiNetwork wifi_networks = 1;
+}
+
+message WifiNetwork {
+  string ssid = 1;
+  sint32 rssiValue = 2;
+  Rssi rssi = 3;
+  WifiNetworkSecurityType securityType = 4;
+}
+
+message CommonAPIGetCellularInfoRequest {}
+
+message CommonAPIGetCellularInfoResponse {
+  CellularEID eid = 1;
+  repeated int32 supported_profiles = 2;
+}
+
+message CellularEID {
+  string value = 1;
+}
+
 message ControlEventSchedulingInfo {
   google.protobuf.Timestamp start_time = 1;
   uint32 duration_seconds              = 2;
@@ -379,6 +504,13 @@ message TEGAPISetIslandModeRequest {
 message TEGAPISetIslandModeResponse {
   int32 result = 1;
 }
+
+// The explicit start of the off-grid transition (TEG fields 5/6 of Tesla's
+// older TEG schema, both messages empty). Not hardware-validated by this
+// library.
+message TEGAPITriggerIslandingBlackStartRequest {}
+
+message TEGAPITriggerIslandingBlackStartResponse {}
 
 // Timed battery dispatch schema documented by Teslemetry/tesla-protocol:
 // https://github.com/Teslemetry/tesla-protocol/blob/main/proto/energy_device/teg_api.proto
@@ -450,6 +582,8 @@ message TEGMessages {
   oneof message {
     TEGAPISetIslandModeRequest setIslandModeRequest                               = 3;
     TEGAPISetIslandModeResponse setIslandModeResponse                             = 4;
+    TEGAPITriggerIslandingBlackStartRequest triggerIslandingBlackStartRequest     = 5;
+    TEGAPITriggerIslandingBlackStartResponse triggerIslandingBlackStartResponse   = 6;
     TEGAPIDispatchBatteryPowerRequest dispatch_battery_power_request               = 37;
     TEGAPIDispatchBatteryPowerResponse dispatch_battery_power_response             = 38;
     TEGAPIScheduleManualBackupEventRequest schedule_manual_backup_event_request   = 45;
@@ -465,8 +599,179 @@ message TEGMessages {
   }
 }
 
+// Wall Connector vitals and lifetime statistics (WCMessages fields 1-4), per
+// tesla-protocol wall_connector.proto. Read-only; not hardware-validated by
+// this library.
 message WCMessages {
-  bytes placeholder = 1;
+  oneof message {
+    WCAPIGetVitalsRequest get_vitals_request = 1;
+    WCAPIGetVitalsResponse get_vitals_response = 2;
+    WCAPIGetLifetimeStatsRequest get_lifetime_stats_request = 3;
+    WCAPIGetLifetimeStatsResponse get_lifetime_stats_response = 4;
+  }
+}
+
+enum EnergyAccumulationType {
+  ENERGY_ACCUMULATION_TYPE_INVALID = 0;
+  ENERGY_ACCUMULATION_TYPE_LIFETIME = 1;
+  ENERGY_ACCUMULATION_TYPE_TODAY = 2;
+  ENERGY_ACCUMULATION_TYPE_SESSION = 3;
+}
+
+enum WCFaultStatusState {
+  WC_FAULT_STATUS_STATE_INVALID = 0;
+  WC_FAULT_STATUS_STATE_STARTUP = 1;
+  WC_FAULT_STATUS_STATE_READY = 2;
+  WC_FAULT_STATUS_STATE_CRITICAL_FAULT = 3;
+  WC_FAULT_STATUS_STATE_NON_CRITICAL_FAULT = 4;
+  WC_FAULT_STATUS_STATE_RETRY_PENDING = 5;
+  WC_FAULT_STATUS_STATE_LOCKOUT = 6;
+  WC_FAULT_STATUS_STATE_FOLDBACK = 7;
+  WC_FAULT_STATUS_STATE_CHARGING = 8;
+  WC_FAULT_STATUS_STATE_CONFIGURATION_REQUIRED = 9;
+}
+
+enum WCChargeScheduleChargingStatus {
+  WC_CHARGE_SCHEDULE_CHARGING_STATUS_INVALID = 0;
+  WC_CHARGE_SCHEDULE_CHARGING_STATUS_UNCONFIGURED_DISABLED = 1;
+  WC_CHARGE_SCHEDULE_CHARGING_STATUS_CHARGE_BLOCKED = 2;
+  WC_CHARGE_SCHEDULE_CHARGING_STATUS_DELAYED_CHARGE_BLOCKED = 3;
+  WC_CHARGE_SCHEDULE_CHARGING_STATUS_CHARGE_ALLOWED = 4;
+  WC_CHARGE_SCHEDULE_CHARGING_STATUS_DELAYED_CHARGE_ALLOWED = 5;
+  WC_CHARGE_SCHEDULE_CHARGING_STATUS_VEHICLE_OVERRIDDEN = 6;
+}
+
+enum WCOcppStatus {
+  WC_OCPP_STATUS_INVALID = 0;
+  WC_OCPP_STATUS_UNCONFIGURED = 1;
+  WC_OCPP_STATUS_INCOMPLETE_CONFIGURATION = 2;
+  WC_OCPP_STATUS_CONFIGURED_DISABLED = 3;
+  WC_OCPP_STATUS_CONFIGURED_ENABLED = 4;
+  WC_OCPP_STATUS_CONFIGURED_ENABLED_CONNECTED = 5;
+  WC_OCPP_STATUS_CONFIGURED_ENABLED_INVALID_CONFIGURATION = 6;
+}
+
+enum WCEvseNotReadyReason {
+  WC_EVSE_NOT_READY_REASON_INVALID = 0;
+  WC_EVSE_NOT_READY_REASON_COLD_LOAD_PICKUP = 1;
+  WC_EVSE_NOT_READY_REASON_HANDLE_BUTTON = 2;
+  WC_EVSE_NOT_READY_REASON_SESSION_AUTH = 3;
+  WC_EVSE_NOT_READY_REASON_FAULT_NO_CHARGE = 4;
+  WC_EVSE_NOT_READY_REASON_FAULT_STARTUP = 5;
+  WC_EVSE_NOT_READY_REASON_GMI_NO_CHARGE = 6;
+  WC_EVSE_NOT_READY_REASON_PILOT_NOT_CONN = 7;
+  WC_EVSE_NOT_READY_REASON_CONFIG_NOT_RECV = 8;
+  WC_EVSE_NOT_READY_REASON_LOAD_SHARE_NO_CHARGE = 9;
+  WC_EVSE_NOT_READY_REASON_OCPP_NO_CHARGE = 10;
+  WC_EVSE_NOT_READY_REASON_ACCESS_CONTROL_LIST = 11;
+  WC_EVSE_NOT_READY_REASON_PAY_PER_USE = 12;
+  WC_EVSE_NOT_READY_REASON_THIRD_PARTY_VEHICLE = 13;
+}
+
+enum WCPowershareSessionState {
+  WC_POWERSHARE_SESSION_STATE_INVALID = 0;
+  WC_POWERSHARE_SESSION_STATE_NONE = 1;
+  WC_POWERSHARE_SESSION_STATE_IN_PROGRESS = 2;
+}
+
+enum WCDryContactControlState {
+  WC_DRY_CONTACT_CONTROL_STATE_INVALID = 0;
+  WC_DRY_CONTACT_CONTROL_STATE_INACTIVE = 1;
+  WC_DRY_CONTACT_CONTROL_STATE_ACTIVE = 2;
+}
+
+enum WCSmartChargingReason {
+  WC_SMART_CHARGING_REASON_INVALID = 0;
+  WC_SMART_CHARGING_REASON_DISABLED_BY_SCHEDULE = 1;
+  WC_SMART_CHARGING_REASON_ENABLED_BY_SCHEDULE = 2;
+  WC_SMART_CHARGING_REASON_EXPLICITLY_STOPPED = 3;
+  WC_SMART_CHARGING_REASON_EXPLICITLY_STARTED = 4;
+  WC_SMART_CHARGING_REASON_SMART_CHARGING_ALLOWED = 5;
+  WC_SMART_CHARGING_REASON_SMART_CHARGING_DISALLOWED = 6;
+  WC_SMART_CHARGING_REASON_SMART_CHARGING_TARGET_POWER = 7;
+  WC_SMART_CHARGING_REASON_SMART_CHARGING_LOW_VOLTAGE = 8;
+  WC_SMART_CHARGING_REASON_SMART_CHARGING_TARGET_POWER_BELOW_MINIMUM = 9;
+}
+
+message WCAPIGetVitalsRequest {}
+
+message WCAPIGetVitalsResponse {
+  WCVitals vitals = 1;
+}
+
+message WCVitals {
+  uint32 uptime_s = 1;
+  repeated uint32 alerts = 2;
+  bool contactor_closed = 3;
+  bool vehicle_connected = 4;
+  float pcba_temp_c = 5;
+  float handle_temp_c = 6;
+  float mcu_temp_c = 7;
+  float input_thermopile_v = 8;
+  float prox_v = 9;
+  float pilot_high_v = 10;
+  float pilot_low_v = 11;
+  uint32 session_duration_s = 12;
+  AccumulatedEnergy session_energy = 13;
+  InstACMeasurement ac_measurement_grid = 14;
+  InstACMeasurement ac_measurement_vehicle = 15;
+  float ground_resistance_ohms = 16;
+  float line1_earth_vrms = 17;
+  float neutral_earth_vrms = 18;
+  WCFaultStatusState fault_status = 19;
+  repeated WCFaultStatusLatchedAlert recent_fault_status_latched_alerts = 20;
+  VIN vin = 21;
+  google.protobuf.FloatValue instantaneous_power_watts = 22;
+  WCChargeScheduleChargingStatus scheduled_charging_status = 23;
+  google.protobuf.FloatValue instantaneous_line_current = 24;
+  WCOcppStatus ocpp_status = 25;
+  repeated WCEvseNotReadyReason evse_not_ready_reasons = 26;
+  WCPowershareSessionState powershare_session_state = 27;
+  WCDryContactControlState dry_contact_control_state = 28;
+  WCSmartChargingReason smart_charging_reason = 29;
+}
+
+message AccumulatedEnergy {
+  float energy_wh = 1;
+  EnergyAccumulationType accumulation_type = 2;
+  google.protobuf.UInt64Value period_s = 3;
+}
+
+message InstACMeasurement {
+  float voltage_vrms = 1;
+  float frequency_hz = 2;
+  google.protobuf.FloatValue current_arms = 3;
+  google.protobuf.FloatValue real_power_w = 4;
+  google.protobuf.FloatValue reactive_power_var = 5;
+  google.protobuf.FloatValue apparent_power_va = 6;
+}
+
+message WCFaultStatusLatchedAlert {
+  uint32 alert_id = 1;
+  google.protobuf.Timestamp alert_timestamp = 2;
+}
+
+message VIN {
+  string value = 1;
+}
+
+message WCAPIGetLifetimeStatsRequest {}
+
+message WCAPIGetLifetimeStatsResponse {
+  WCLifetimeStats lifetime_stats = 3;
+}
+
+message WCLifetimeStats {
+  uint64 uptime_s = 3;
+  uint32 alert_count = 4;
+  uint32 contactor_cycles = 5;
+  uint32 contactor_cycles_loaded = 6;
+  uint32 connector_cycles = 7;
+  uint32 thermal_foldbacks = 8;
+  float avg_startup_temp_c = 9;
+  uint32 charge_starts = 10;
+  uint64 charging_time_s = 11;
+  AccumulatedEnergy charging_energy = 12;
 }
 
 message NeurioMeterMessages {
@@ -576,8 +881,48 @@ message AuthorizationAPIListAuthorizedClientsResponse {
   bool enable_line_switch_off = 2;
 }
 
+// -------------------------------------------------------------------
+// Queries (MessageEnvelope field 16) -- read-only.
+//
+// The gateway's live data (status, device controller, Powerwall 3
+// components) is read with GraphQL queries that Tesla signed: the gateway
+// runs a query only with the signature that matches its text. The query
+// texts and signatures are captures carried over from pypowerwall
+// (queries/V2024_06.json); see aiopytedapi/queries.py. The variables are not
+// signed. This is pypowerwall's legacy QueryType layout: request format 2,
+// with the query text wrapped in a QueryText, and the JSON answer in
+// response.data.
+// -------------------------------------------------------------------
+
 message GraphQLMessages {
-  bytes placeholder = 1;
+  oneof message {
+    GraphQLQueryRequest query_request   = 1;
+    GraphQLQueryResponse query_response = 2;
+  }
+}
+
+message GraphQLQueryRequest {
+  int32 format                          = 1;
+  GraphQLQueryText query                = 2;
+  bytes signature                       = 3;
+  google.protobuf.StringValue variables = 4;
+}
+
+message GraphQLQueryText {
+  int32 version = 1;
+  string text   = 2;
+}
+
+message GraphQLQueryResponse {
+  int32 status                 = 1;
+  string data                  = 2;
+  repeated GraphQLError errors = 3;
+}
+
+message GraphQLError {
+  repeated string path = 1;
+  int32 code           = 2;
+  string message       = 3;
 }
 
 message FileStoreMessages {

@@ -1,0 +1,26 @@
+{
+  "CT0": {
+    "Index": 0,
+    "InstRealPower": 644.1300048828125,
+    "InstReactivePower": -818.7100219726562,
+    "InstVoltage": 122.16999816894531,
+    "InstCurrent": 9.720000267028809,
+    "Location": "site"
+  },
+  "CT1": {
+    "Index": 1,
+    "InstRealPower": 739.260009765625,
+    "InstReactivePower": -808.97998046875,
+    "InstVoltage": 122.36000061035156,
+    "InstCurrent": 9.3100004196167,
+    "Location": "site"
+  },
+  "CT2": {
+    "Index": 2,
+    "InstRealPower": 0.5600000023841858,
+    "InstReactivePower": 32.2400016784668,
+    "InstVoltage": 122.33000183105469,
+    "InstCurrent": 0.2800000011920929,
+    "Location": "solar"
+  }
+}

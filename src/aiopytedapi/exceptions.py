@@ -71,6 +71,28 @@ class SignedConnectionRequired(TedapiError):
     connection can't send it."""
 
 
+class QueryError(TedapiError):
+    """The gateway answered a query with errors and no data. A query the
+    gateway refuses on every call after a firmware update may mean Tesla
+    changed the keys it signs queries with."""
+
+    def __init__(self, errors: list[tuple[int, str]]) -> None:
+        summary = "; ".join(f"{code}: {message}" for code, message in errors[:3])
+        super().__init__(f"the gateway refused the query ({summary})")
+        self.errors = errors
+
+
+class NotRoutableError(TedapiError):
+    """The connection can't reach the Powerwall the request is for: the
+    signed connection reaches only the leader, not a follower Powerwall. Use
+    the Gateway Wi-Fi connection for a follower."""
+
+
+class NotAvailableError(TedapiError):
+    """The gateway doesn't serve the requested classic ``/api`` endpoint on
+    this firmware (or answered it with something other than JSON)."""
+
+
 class UnexpectedResponseError(TedapiError):
     """The gateway's answer could not be decoded, or was not the answer to the
     request that was sent."""

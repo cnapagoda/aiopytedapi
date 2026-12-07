@@ -38,8 +38,16 @@ def mock_http() -> FakeSession:
 class FakeTransport(Transport):
     """Records each request envelope and answers from a queue."""
 
-    def __init__(self, *answers: pb.MessageEnvelope, signed: bool = True, public_key_der: bytes | None = None) -> None:
+    def __init__(
+        self,
+        *answers: pb.MessageEnvelope,
+        signed: bool = True,
+        public_key_der: bytes | None = None,
+        routes_followers: bool = False,
+    ) -> None:
         self.signed = signed
+        self.routes_followers = routes_followers
+        self.devices: list[str | None] = []
         self.sent: list[pb.MessageEnvelope] = []
         self.answers = list(answers)
         self.din_requests = 0
@@ -53,8 +61,9 @@ class FakeTransport(Transport):
         self.din_requests += 1
         return DIN
 
-    async def send(self, envelope: pb.MessageEnvelope, din: str) -> pb.MessageEnvelope:
+    async def send(self, envelope: pb.MessageEnvelope, din: str, *, device: str | None = None) -> pb.MessageEnvelope:
         assert din == DIN
+        self.devices.append(device)
         copy = pb.MessageEnvelope()
         copy.CopyFrom(envelope)
         self.sent.append(copy)

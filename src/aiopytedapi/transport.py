@@ -28,7 +28,9 @@ import struct
 import time
 import uuid
 from abc import ABC, abstractmethod
-from typing import Any
+from collections import deque
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Deque, Optional
 
 import aiohttp
 from google.protobuf.message import DecodeError
@@ -41,6 +43,7 @@ from .exceptions import (
     KeyNotAuthorizedError,
     KeyPendingVerificationError,
     MessageFaultError,
+    NotRoutableError,
     UnexpectedResponseError,
 )
 from .keys import RsaKey
@@ -87,6 +90,84 @@ def signature_payload(din: str, expires_at: int, message: bytes) -> bytes:
     )
 
 
+def _routed(envelope: pb.MessageEnvelope, din: str, device: str) -> pb.MessageEnvelope:
+    """``envelope`` as a request routed by the gateway ``din`` to ``device``."""
+    routed = pb.MessageEnvelope()
+    routed.CopyFrom(envelope)
+    routed.sender.din = din
+    routed.recipient.din = device
+    return routed
+
+
+# Signed requests that only read.
+_READS = {
+    ("filestore", "readFileRequest"),
+    ("teg", "get_backup_events_request"),
+    ("teg", "get_delay_battery_calibration_status_request"),
+}
+
+
+def is_command(envelope: pb.MessageEnvelope) -> bool:
+    """Whether ``envelope`` is a signed command that changes something."""
+    if envelope.deliveryChannel != pb.DELIVERY_CHANNEL_HERMES_COMMAND:
+        return False
+    payload = envelope.WhichOneof("payload")
+    if payload is None:
+        return False
+    message = getattr(envelope, payload).WhichOneof("message")
+    return (payload, message) not in _READS
+
+
+class RequestGate:
+    """Lets one request through at a time. A waiting command goes ahead of
+    waiting reads, so a queue of reads can't hold a command back; among
+    themselves, commands and reads keep their order. The request already
+    with the gateway is never interrupted."""
+
+    def __init__(self) -> None:
+        self._busy = False
+        self._commands: Deque[asyncio.Future[None]] = deque()
+        self._reads: Deque[asyncio.Future[None]] = deque()
+
+    @property
+    def waiting(self) -> int:
+        """How many requests are waiting for their turn."""
+        return len(self._commands) + len(self._reads)
+
+    async def _acquire(self, command: bool) -> None:
+        if not self._busy:
+            self._busy = True
+            return
+        queue = self._commands if command else self._reads
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        queue.append(turn)
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if turn.done() and not turn.cancelled():
+                # Cancelled just as its turn came: pass the turn on.
+                self._release()
+            else:
+                queue.remove(turn)
+            raise
+
+    def _release(self) -> None:
+        for queue in (self._commands, self._reads):
+            if queue:
+                queue.popleft().set_result(None)
+                return
+        self._busy = False
+
+    @asynccontextmanager
+    async def hold(self, command: bool = False) -> AsyncIterator[None]:
+        """Wait for a turn, and give it up on leaving the block."""
+        await self._acquire(command)
+        try:
+            yield
+        finally:
+            self._release()
+
+
 class Transport(ABC):
     """Sends a request :class:`MessageEnvelope` and returns the gateway's
     answer envelope."""
@@ -98,7 +179,7 @@ class Transport(ABC):
         self._session = session
         self.host = host
         self._timeout = aiohttp.ClientTimeout(total=timeout)
-        self._lock = asyncio.Lock()
+        self._gate = RequestGate()
         self._cookies: dict[str, str] = {}
 
     @property
@@ -110,9 +191,16 @@ class Transport(ABC):
     async def get_din(self) -> str:
         """The gateway's DIN (Device Identification Number)."""
 
+    #: True when the transport can reach a follower Powerwall (a query
+    #: addressed to its own DIN).
+    routes_followers: bool = False
+
     @abstractmethod
-    async def send(self, envelope: pb.MessageEnvelope, din: str) -> pb.MessageEnvelope:
-        """Send ``envelope`` to the gateway ``din`` and return its answer."""
+    async def send(self, envelope: pb.MessageEnvelope, din: str, *, device: Optional[str] = None) -> pb.MessageEnvelope:
+        """Send ``envelope`` to the gateway ``din`` and return its answer.
+        ``device`` is a Powerwall's DIN, for a request routed through the
+        gateway to that Powerwall: sent by the gateway's DIN to ``device``, as
+        pypowerwall asks each Powerwall of a site with several."""
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> tuple[int, bytes]:
         """One HTTPS request to the gateway: (status, body). Connection
@@ -198,7 +286,7 @@ class SignedTransport(Transport):
         return {"Authorization": f"Bearer {self._token}"} if self._token else {}
 
     async def get_din(self) -> str:
-        async with self._lock:
+        async with self._gate.hold():
             if self._token is None and self._password:
                 await self._login()
             status, body = await self._request("GET", "/tedapi/din", headers=self._auth_headers())
@@ -232,16 +320,24 @@ class SignedTransport(Transport):
         return routable.SerializeToString()
 
     async def _post(self, envelope_bytes: bytes, din: str) -> tuple[int, bytes]:
+        # The RSA signature takes a few milliseconds: it's made in a worker
+        # thread, so the event loop keeps running.
         return await self._request(
             "POST",
             "/tedapi/v1r",
-            data=self._signed_request(envelope_bytes, din),
+            data=await asyncio.to_thread(self._signed_request, envelope_bytes, din),
             headers={"Content-Type": "application/octet-stream"},
         )
 
-    async def send(self, envelope: pb.MessageEnvelope, din: str) -> pb.MessageEnvelope:
+    async def send(self, envelope: pb.MessageEnvelope, din: str, *, device: Optional[str] = None) -> pb.MessageEnvelope:
+        if device is not None:
+            if device != din:
+                # The key is registered on the leader only (pypowerwall: v1r
+                # can't route queries to a follower).
+                raise NotRoutableError("the signed connection can't reach a follower Powerwall: use the Gateway Wi-Fi")
+            envelope = _routed(envelope, din, device)
         envelope_bytes = envelope.SerializeToString()
-        async with self._lock:
+        async with self._gate.hold(is_command(envelope)):
             status, body = await self._post(envelope_bytes, din)
             if status in _DENIED and self._password:
                 # The session expired: log in again and re-sign (the first
@@ -289,7 +385,10 @@ class SignedTransport(Transport):
 class WifiTransport(Transport):
     """The Gateway Wi-Fi connection: ``/tedapi/v1`` with the Wi-Fi password
     (HTTP Basic auth), reachable only on the gateway's own Wi-Fi network.
-    Read-only: it can't send signed commands."""
+    Read-only: it can't send signed commands. It reaches follower Powerwalls
+    through the gateway (``/tedapi/device/<din>/v1``)."""
+
+    routes_followers = True
 
     def __init__(
         self, session: aiohttp.ClientSession, password: str, *, host: str = WIFI_HOST, timeout: float = DEFAULT_TIMEOUT
@@ -301,7 +400,7 @@ class WifiTransport(Transport):
         self._auth_header = {"Authorization": f"Basic {credentials}"}
 
     async def get_din(self) -> str:
-        async with self._lock:
+        async with self._gate.hold():
             status, body = await self._request("GET", "/tedapi/din", headers=dict(self._auth_header))
         if status in _DENIED:
             raise GatewayAuthError("the gateway refused the Wi-Fi password")
@@ -315,14 +414,16 @@ class WifiTransport(Transport):
             raise UnexpectedResponseError("the gateway returned an empty DIN")
         return din
 
-    async def send(self, envelope: pb.MessageEnvelope, din: str) -> pb.MessageEnvelope:
+    async def send(self, envelope: pb.MessageEnvelope, din: str, *, device: Optional[str] = None) -> pb.MessageEnvelope:
         message = pb.Message()
-        message.message.CopyFrom(envelope)
-        message.tail.value = 1
-        async with self._lock:
+        # A routed request goes on the Powerwall's own path, with tail 2 (as
+        # pypowerwall sends it).
+        message.message.CopyFrom(envelope if device is None else _routed(envelope, din, device))
+        message.tail.value = 1 if device is None else 2
+        async with self._gate.hold():
             status, body = await self._request(
                 "POST",
-                "/tedapi/v1",
+                "/tedapi/v1" if device is None else f"/tedapi/device/{device}/v1",
                 data=message.SerializeToString(),
                 headers={"Content-Type": "application/octet-stream", **self._auth_header},
             )
