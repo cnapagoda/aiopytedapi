@@ -8,7 +8,7 @@ from typing import Any, ClassVar, Dict, List, Optional
 
 import pytest
 
-from aiopytedapi import GatewayConnectionError, RsaKey, __version__, cli
+from aiopytedapi import GatewayConnectionError, Powerwall, RsaKey, __version__, cli
 from aiopytedapi.scan import FoundGateway
 from aiopytedapi.transport import WIFI_HOST
 
@@ -122,9 +122,7 @@ def test_errors_exit_with_1(capsys: pytest.CaptureFixture[str], tmp_path: Path) 
 def test_real_powerwall_without_credentials_is_an_error(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.undo()
-    monkeypatch.delenv(cli.ENV_GW_PWD, raising=False)
-    monkeypatch.delenv(cli.ENV_PASSWORD, raising=False)
+    monkeypatch.setattr(cli, "Powerwall", Powerwall)
     assert cli.main(["capabilities"]) == 1
     assert "gateway Wi-Fi password" in capsys.readouterr().err
 

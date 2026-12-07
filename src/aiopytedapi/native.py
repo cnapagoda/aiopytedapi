@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 
 import aiohttp
 
+from ._sync import LazyLock
 from .exceptions import (
     GatewayAuthError,
     GatewayBusyError,
@@ -50,7 +51,7 @@ class NativeApi:
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._token: Optional[str] = None
         self._token_time = 0.0
-        self._lock = asyncio.Lock()
+        self._lock = LazyLock()
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> tuple[int, bytes]:
         try:

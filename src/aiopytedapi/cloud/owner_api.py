@@ -14,7 +14,6 @@ saved. Nothing here logs a token, an email, a URL or a site ID.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import logging
 from dataclasses import dataclass
@@ -22,6 +21,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Union
 
 import httpx
 
+from .._sync import LazyLock
 from . import _http
 from .auth import DEFAULT_AUTH_TIMEOUT, SSO_BASE_URL, OwnerToken, refresh_session_token
 from .exceptions import (
@@ -120,7 +120,7 @@ class OwnerApi:
         self._auth_timeout = auth_timeout
         self._on_token_update = on_token_update
         self._user_agent = user_agent
-        self._refresh_lock = asyncio.Lock()
+        self._refresh_lock = LazyLock()
 
     @property
     def token(self) -> OwnerToken:

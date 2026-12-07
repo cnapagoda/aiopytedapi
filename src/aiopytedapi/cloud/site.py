@@ -34,6 +34,7 @@ import math
 import time
 from typing import Any, Awaitable, Callable, Mapping, Optional, Union
 
+from .._sync import LazyLock
 from .exceptions import CloudCommandError, CloudError, CloudResponseError, CloudSiteNotFoundError
 from .owner_api import EnergySite, OwnerApi
 
@@ -118,8 +119,8 @@ class EnergySiteClient:
         self._on_site_change = on_site_change
         self._cache: dict[str, tuple[float, Any]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        self._connect_lock = asyncio.Lock()
-        self._recovery_lock = asyncio.Lock()
+        self._connect_lock = LazyLock()
+        self._recovery_lock = LazyLock()
         self._recovery_at = -math.inf
         self._counter = 0
 

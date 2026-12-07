@@ -15,7 +15,6 @@ need the signed connection and log a WARNING when they're sent.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
@@ -25,6 +24,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import aiohttp
 
 from ._proto import tedapi_pb2 as pb
+from ._sync import LazyLock
 from .exceptions import (
     GatewayRejectedError,
     NotRoutableError,
@@ -77,7 +77,7 @@ class TedapiClient:
     def __init__(self, transport: Transport, *, din: Optional[str] = None) -> None:
         self.transport = transport
         self._din = din
-        self._connect_lock = asyncio.Lock()
+        self._connect_lock = LazyLock()
 
     @classmethod
     def signed(
