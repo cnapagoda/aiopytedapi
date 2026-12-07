@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import struct
+import threading
 
 import aiohttp
 import pytest
@@ -329,3 +330,21 @@ async def test_requests_are_serialised(session, mock_http, key: RsaKey) -> None:
     transport = SignedTransport(mock_http, HOST, key)
     await asyncio.gather(*(transport.send(request_envelope(), DIN) for _ in range(3)))
     assert peak == 1
+
+
+async def test_signature_is_made_off_the_event_loop(mock_http: FakeSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = RsaKey.generate(2048)
+    transport = SignedTransport(mock_http, HOST, key, password="pw")  # type: ignore[arg-type]
+    threads: list[int] = []
+    sign = key.sign
+
+    def recording_sign(data: bytes) -> bytes:
+        threads.append(threading.get_ident())
+        return sign(data)
+
+    monkeypatch.setattr(key, "sign", recording_sign)
+    answer = pb.RoutableMessage()
+    answer.protobuf_message_as_bytes = pb.MessageEnvelope(deliveryChannel=1).SerializeToString()
+    mock_http.add("POST", V1R, body=answer.SerializeToString())
+    await transport.send(pb.MessageEnvelope(), DIN)
+    assert threads and threads[0] != threading.get_ident()

@@ -1,0 +1,558 @@
+"""An async Powerwall client with pypowerwall's ``Powerwall`` interface.
+
+:class:`Powerwall` puts the pieces of this package together the way
+pypowerwall's local TEDAPI modes do: the gateway's data read over TEDAPI and
+mapped to the classic ``/api/*`` answers, the settings in config.json, the
+signed commands, the Powerwall 3 vitals of every Powerwall on the site, the
+customer login's classic API for the lifetime energy counters, and the
+failover from the home network to the gateway's Wi-Fi. Method names,
+arguments and results follow pypowerwall's, so code written against
+pypowerwall's ``Powerwall`` moves over with an ``await`` per call.
+
+Two connections, as pypowerwall's ``tedapi_mode``:
+
+``"v1r"``
+    The signed connection (``key``), with the customer password
+    (``password``, or the last 5 characters of ``gw_pwd``). It reads and
+    changes settings. With ``gw_pwd`` and ``wifi_host``, follower Powerwall 3s
+    are read over the Gateway Wi-Fi; with ``wifi_v1r_fallback`` too, the
+    signed connection fails over to ``wifi_host`` when the home network
+    address stops answering.
+``"full"``
+    The Gateway Wi-Fi connection with the gateway's Wi-Fi password
+    (``gw_pwd``). Read-only.
+
+Unlike pypowerwall, a failed read raises a :class:`~aiopytedapi.TedapiError`
+instead of returning None, and so does a command the connection can't send.
+The exceptions are the extras pypowerwall also treats as optional: the
+classic API's counters, the firmware details and each follower Powerwall,
+which leave their part out when they can't be read.
+
+Ported from pypowerwall v0.25.0 (https://github.com/jasonacox/pypowerwall,
+MIT License, Copyright (c) 2021 Jason A. Cox): ``Powerwall``
+(``pypowerwall/__init__.py``), ``PyPowerwallTEDAPI``
+(``pypowerwall/tedapi/pypowerwall_tedapi.py``) and the caching, cooldown,
+follower and classic API logic of ``TEDAPI``
+(``pypowerwall/tedapi/__init__.py``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union
+
+import aiohttp
+
+from . import config_updates, readings
+from .client import TedapiClient
+from .exceptions import GatewayBusyError, TedapiError
+from .failover import FailoverTransport, backoff
+from .keys import RsaKey
+from .local_api import (
+    api_operation,
+    api_site_info,
+    api_site_info_site_name,
+    api_status,
+    api_system_status,
+    api_system_status_grid_status,
+    api_system_status_soe,
+    meters_aggregates,
+)
+from .local_api_stubs import STUB_ENDPOINTS, stub_endpoint
+from .meters import aggregate_neurio_data, derive_meter_config, has_remote_meter, remote_meter_readings
+from .native import NativeApi
+from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
+from .vitals import build_blocks, build_pw3_vitals, build_vitals, gateway_uptime
+
+_LOGGER = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+MODE_V1R = "v1r"
+MODE_FULL = "full"
+
+#: Seconds reads pause after the gateway answers 429 or 503 (pypowerwall's
+#: rate-limit cooldown). Cached answers are served meanwhile.
+BUSY_COOLDOWN = 300.0
+#: Seconds before asking again for a classic API endpoint that failed.
+NATIVE_RETRY = 300.0
+
+_POWERWALL3 = "Powerwall3"
+
+
+def _valid_native_status(data: Dict[str, Any]) -> bool:
+    return all(isinstance(data.get(key), str) and data.get(key) for key in ("start_time", "up_time_seconds"))
+
+
+def _valid_native_aggregates(data: Dict[str, Any]) -> bool:
+    return all(isinstance(data.get(section), dict) for section in ("site", "battery", "load", "solar"))
+
+
+class Powerwall:
+    """One Tesla Energy Gateway, read and controlled locally, with
+    pypowerwall's ``Powerwall`` methods.
+
+    ``session`` is an :class:`aiohttp.ClientSession` the caller owns.
+    ``cache_seconds`` is how long a gateway answer is reused (pypowerwall's
+    ``pwcacheexpire``)."""
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        host: str = WIFI_HOST,
+        *,
+        gw_pwd: str = "",
+        key: Optional[RsaKey] = None,
+        password: str = "",
+        wifi_host: str = "",
+        wifi_v1r_fallback: bool = False,
+        cache_seconds: float = 5.0,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        self.host = host
+        self.cache_seconds = cache_seconds
+        self._follower_transport: Optional[WifiTransport] = None
+        self._native_wifi: Optional[NativeApi] = None
+        transport: Transport
+        if key is not None:
+            customer = password or gw_pwd[-5:]
+            if not customer:
+                raise ValueError("the signed connection needs the customer password or the gateway Wi-Fi password")
+            self.tedapi_mode = MODE_V1R
+            transport = SignedTransport(session, host, key, password=customer, timeout=timeout)
+            self._native: Optional[NativeApi] = NativeApi(session, host, customer, timeout=timeout)
+            if wifi_v1r_fallback and wifi_host and wifi_host != host:
+                fallback = SignedTransport(session, wifi_host, key, password=customer, timeout=timeout)
+                transport = FailoverTransport(transport, fallback)
+                self._native_wifi = NativeApi(session, wifi_host, customer, timeout=timeout)
+            if gw_pwd and wifi_host:
+                self._follower_transport = WifiTransport(session, gw_pwd, host=wifi_host, timeout=timeout)
+        elif gw_pwd:
+            self.tedapi_mode = MODE_FULL
+            transport = WifiTransport(session, gw_pwd, host=host, timeout=timeout)
+            self._native = NativeApi(session, host, gw_pwd[-5:], timeout=timeout) if len(gw_pwd) >= 5 else None
+        else:
+            raise ValueError("a key (signed connection) or the gateway Wi-Fi password is needed")
+        self.client = TedapiClient(transport)
+        self._cache: Dict[str, Tuple[float, Any]] = {}
+        self._locks: Dict[str, asyncio.Lock] = {}
+        self._cooldown_until = 0.0
+        self._native_retry: Dict[str, float] = {}
+        self._follower_failures = 0
+        self._follower_retry_at = 0.0
+        self._uptime: Optional[Dict[str, Any]] = None
+        self._git_hash: Optional[str] = None
+
+    # ── Connection ──────────────────────────────────────────────────
+
+    async def connect(self) -> str:
+        """Fetch the gateway's DIN and return it."""
+        return await self.client.connect()
+
+    @property
+    def lan_failed(self) -> bool:
+        """True while the signed connection has failed over to the Wi-Fi."""
+        transport = self.client.transport
+        return isinstance(transport, FailoverTransport) and transport.lan_failed
+
+    def _invalidate(self, *keys: str) -> None:
+        for key in keys or tuple(self._cache):
+            self._cache.pop(key, None)
+
+    async def _leader(self) -> str:
+        return self.client.din or await self.client.connect()
+
+    # ── Caching ─────────────────────────────────────────────────────
+
+    def _fresh(self, key: str) -> Optional[Tuple[float, Any]]:
+        entry = self._cache.get(key)
+        if entry is not None and time.monotonic() - entry[0] < self.cache_seconds:
+            return entry
+        return None
+
+    async def _cached(self, key: str, fetch: Callable[[], Awaitable[T]], force: bool = False) -> T:
+        """``fetch()``'s answer, reused for ``cache_seconds``. Concurrent
+        reads of one key share one request. While the gateway asks to slow
+        down, the last answer is served (or GatewayBusyError raised)."""
+        if not force and (entry := self._fresh(key)) is not None:
+            return entry[1]  # type: ignore[no-any-return]
+        if self._cooldown_until > time.monotonic():
+            if key in self._cache:
+                return self._cache[key][1]  # type: ignore[no-any-return]
+            raise GatewayBusyError("the gateway asked to slow down: waiting before asking again")
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            if not force and (entry := self._fresh(key)) is not None:
+                return entry[1]  # type: ignore[no-any-return]
+            try:
+                value = await fetch()
+            except GatewayBusyError:
+                self._cooldown_until = time.monotonic() + BUSY_COOLDOWN
+                raise
+            self._cache[key] = (time.monotonic(), value)
+            return value
+
+    # ── Gateway data ────────────────────────────────────────────────
+
+    async def get_config(self, force: bool = False) -> Dict[str, Any]:
+        """config.json. It holds the site's settings and identifiers: don't
+        log or publish it."""
+        return await self._cached("config", self.client.get_config, force)
+
+    async def get_status(self, force: bool = False) -> Dict[str, Any]:
+        """The gateway status (the DeviceController basic query)."""
+        return await self._cached("status", self.client.get_status, force)
+
+    async def get_device_controller(self, force: bool = False) -> Dict[str, Any]:
+        """The status plus components and remote meters (the DeviceController
+        full query)."""
+        return await self._cached("device_controller", self.client.get_device_controller, force)
+
+    async def get_firmware(self, force: bool = False) -> Optional[Dict[str, Any]]:
+        """The firmware details in pypowerwall's
+        ``get_firmware_version(details=True)`` shape, or None when the gateway
+        doesn't answer the system info request."""
+
+        async def fetch() -> Optional[Dict[str, Any]]:
+            try:
+                return (await self.client.get_system_info()).to_dict()
+            except GatewayBusyError:
+                raise
+            except TedapiError as err:
+                _LOGGER.debug("Firmware details unavailable: %s", err)
+                return None
+
+        return await self._cached("firmware", fetch, force)
+
+    async def is_powerwall3(self, force: bool = False) -> bool:
+        """Whether config.json lists a Powerwall 3."""
+        blocks = (await self.get_config(force)).get("battery_blocks") or []
+        return any(_POWERWALL3 in str(block.get("type", "")) for block in blocks if isinstance(block, dict))
+
+    async def _follower_components(self, din: str, leader: str) -> Optional[Dict[str, Any]]:
+        """A follower Powerwall 3's components over the Gateway Wi-Fi, with
+        pypowerwall's backoff after a failure (60 s doubling, up to 128 min)."""
+        if self._follower_transport is None or time.monotonic() < self._follower_retry_at:
+            return None
+        try:
+            answer = await TedapiClient(self._follower_transport, din=leader).get_components(din)
+        except TedapiError as err:
+            self._follower_failures += 1
+            wait = backoff(self._follower_failures)
+            self._follower_retry_at = time.monotonic() + wait
+            _LOGGER.debug("Follower Powerwall unreachable over the Wi-Fi (retry in %.0f s): %s", wait, err)
+            return None
+        self._follower_failures = 0
+        return answer
+
+    async def get_pw3_vitals(self, force: bool = False) -> Optional[Dict[str, Dict[str, Any]]]:
+        """The Powerwall 3 vitals blocks of every Powerwall 3 the gateway
+        reaches (see :func:`~aiopytedapi.vitals.build_pw3_vitals`), or None
+        without a Powerwall 3. A Powerwall that can't be read is left out."""
+
+        async def fetch() -> Optional[Dict[str, Dict[str, Any]]]:
+            config = await self.get_config(force)
+            blocks = [block for block in config.get("battery_blocks") or [] if isinstance(block, dict)]
+            leader = await self._leader()
+            single = len(blocks) == 1
+            components: Dict[str, Any] = {}
+            for block in blocks:
+                din = block.get("vin")
+                if not isinstance(din, str) or _POWERWALL3 not in str(block.get("type", "")):
+                    continue
+                answer: Optional[Dict[str, Any]]
+                try:
+                    if single:
+                        answer = await self.client.get_components()
+                    elif din != leader and self.tedapi_mode == MODE_V1R:
+                        answer = await self._follower_components(din, leader)
+                    else:
+                        answer = await self.client.get_components(din)
+                except GatewayBusyError:
+                    raise
+                except TedapiError as err:
+                    _LOGGER.debug("Powerwall 3 components unavailable, skipping one Powerwall: %s", err)
+                    continue
+                if answer is not None:
+                    components[din] = answer
+            return build_pw3_vitals(config, components) if components else None
+
+        if not await self.is_powerwall3(force):
+            return None
+        return await self._cached("pw3_vitals", fetch, force)
+
+    async def _native_get(
+        self, key: str, path: str, valid: Callable[[Dict[str, Any]], bool], force: bool
+    ) -> Optional[Dict[str, Any]]:
+        """A classic API endpoint with the customer login, cached; after a
+        failure, the last good answer for :data:`NATIVE_RETRY` seconds."""
+        if self._native is None:
+            return None
+        if not force and (entry := self._fresh(key)) is not None:
+            return entry[1]  # type: ignore[no-any-return]
+        last = self._cache.get(key, (0.0, None))[1]
+        if not force and self._native_retry.get(key, 0.0) > time.monotonic():
+            return last  # type: ignore[no-any-return]
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            if not force and (entry := self._fresh(key)) is not None:
+                return entry[1]  # type: ignore[no-any-return]
+            api = self._native_wifi if self.lan_failed and self._native_wifi is not None else self._native
+            try:
+                data: Any = await api.get(path)
+            except TedapiError as err:
+                _LOGGER.debug("Classic API %s unavailable: %s", path, err)
+                data = None
+            if isinstance(data, dict) and valid(data):
+                self._cache[key] = (time.monotonic(), data)
+                return data
+            self._native_retry[key] = time.monotonic() + NATIVE_RETRY
+            return last  # type: ignore[no-any-return]
+
+    async def get_native_status(self, force: bool = False) -> Optional[Dict[str, Any]]:
+        """The gateway's own ``/api/status`` (customer login), when it has
+        ``start_time`` and ``up_time_seconds``; else None."""
+        return await self._native_get("native_status", "/api/status", _valid_native_status, force)
+
+    async def get_native_meters_aggregates(self, force: bool = False) -> Optional[Dict[str, Any]]:
+        """The gateway's own ``/api/meters/aggregates`` (customer login), with
+        the lifetime energy counters; else None."""
+        return await self._native_get(
+            "native_meters_aggregates", "/api/meters/aggregates", _valid_native_aggregates, force
+        )
+
+    # ── The classic /api answers ────────────────────────────────────
+
+    async def vitals(self, force: bool = False) -> Optional[Dict[str, Any]]:
+        """The device vitals (pypowerwall's ``vitals()``)."""
+        device_controller = await self.get_device_controller(force)
+        config = await self.get_config(force)
+        pw3_vitals = await self.get_pw3_vitals(force)
+        return build_vitals(device_controller, config, pw3_vitals=pw3_vitals, host=self.host)
+
+    async def _meters_aggregates(self, force: bool) -> Optional[Dict[str, Any]]:
+        config = await self.get_config(force)
+        status = await self.get_status(force)
+        remote = (
+            remote_meter_readings(config, await self.get_device_controller(force)) if has_remote_meter(config) else {}
+        )
+        neurio = None
+        if (status.get("neurio") or {}).get("readings"):
+            neurio = aggregate_neurio_data(config, status, derive_meter_config(config))[1]
+        return meters_aggregates(
+            status,
+            config,
+            remote_meters=remote,
+            neurio_meters=neurio,
+            pw3_vitals=await self.get_pw3_vitals(force),
+            native_aggregates=await self.get_native_meters_aggregates(force),
+        )
+
+    async def _api_status(self, force: bool) -> Optional[Dict[str, Any]]:
+        config = await self.get_config(force)
+        firmware = await self.get_firmware(force)
+        uptime = gateway_uptime(await self.get_device_controller(force), self._uptime)
+        if uptime is not None:
+            self._uptime = uptime
+        native = await self.get_native_status(force) if uptime is None else None
+        data = api_status(config, firmware, uptime=uptime, native_status=native, previous_git_hash=self._git_hash)
+        if data is not None:
+            self._git_hash = data.get("git_hash")
+        return data
+
+    async def _api_system_status(self, force: bool) -> Optional[Dict[str, Any]]:
+        status = await self.get_status(force)
+        config = await self.get_config(force)
+        device_controller = await self.get_device_controller(force)
+        blocks = build_blocks(await self.vitals(force), config)
+        return api_system_status(status, config, blocks=blocks, device_controller=device_controller)
+
+    def _from_status(self, build: Callable[[Any], Any]) -> Callable[[bool], Awaitable[Any]]:
+        async def answer(force: bool) -> Any:
+            return build(await self.get_status(force))
+
+        return answer
+
+    def _from_config(self, build: Callable[[Any], Any]) -> Callable[[bool], Awaitable[Any]]:
+        async def answer(force: bool) -> Any:
+            return build(await self.get_config(force))
+
+        return answer
+
+    async def poll(self, api: str = "/api/site_info/site_name", force: bool = False) -> Any:
+        """The answer the gateway's classic ``api`` path would give, built from
+        TEDAPI data as pypowerwall's TEDAPI mode builds it. Paths TEDAPI has no
+        data for get pypowerwall's placeholders, and an unknown path
+        ``{"ERROR": "Unknown API: <path>"}``."""
+        builders: Dict[str, Callable[[bool], Awaitable[Any]]] = {
+            "/api/meters/aggregates": self._meters_aggregates,
+            "/api/status": self._api_status,
+            "/api/system_status": self._api_system_status,
+            "/api/system_status/soe": self._from_status(api_system_status_soe),
+            "/api/system_status/grid_status": self._from_status(api_system_status_grid_status),
+            "/api/operation": self._from_config(api_operation),
+            "/api/site_info": self._from_config(api_site_info),
+            "/api/site_info/site_name": self._from_config(api_site_info_site_name),
+        }
+        if api in builders:
+            return await builders[api](force)
+        if api not in STUB_ENDPOINTS:
+            _LOGGER.debug("Unknown API: %s", api)
+        return stub_endpoint(api)
+
+    # ── Readings ────────────────────────────────────────────────────
+
+    async def status(self, param: Optional[str] = None, force: bool = False) -> Any:
+        """``/api/status``, or its ``param`` value (None when absent)."""
+        payload = await self._api_status(force)
+        if param is None or payload is None:
+            return payload
+        return payload.get(param)
+
+    async def din(self, force: bool = False) -> Optional[str]:
+        """The gateway's DIN, from config.json (pypowerwall's ``din()``)."""
+        return await self.status("din", force)  # type: ignore[no-any-return]
+
+    async def version(self, int_value: bool = False, force: bool = False) -> Union[int, str, None]:
+        """The firmware version, as text or (``int_value``) a number."""
+        return readings.version(await self._api_status(force), int_value)
+
+    async def uptime(self, force: bool = False) -> Any:
+        """The gateway's uptime (``up_time_seconds``)."""
+        return readings.uptime(await self._api_status(force))
+
+    async def level(self, scale: bool = False, force: bool = False) -> Optional[float]:
+        """The battery level in %; on the Tesla app's scale with ``scale``."""
+        return readings.battery_level(await self.get_status(force), scale)
+
+    async def power(self, force: bool = False) -> Dict[str, Any]:
+        """``{"site", "solar", "battery", "load"}`` power in W."""
+        return readings.power(await self._meters_aggregates(force))
+
+    async def grid_status(self, output_type: str = "string", force: bool = False) -> Optional[Union[str, int]]:
+        """The grid status: ``"UP"``, ``"DOWN"`` or ``"SYNCING"`` (or see
+        :func:`aiopytedapi.readings.grid_status` for ``output_type``)."""
+        return readings.grid_status(await self.get_status(force), output_type)
+
+    async def system_status(self, force: bool = False) -> Optional[Dict[str, Any]]:
+        """``/api/system_status``."""
+        return await self._api_system_status(force)
+
+    async def alerts(self, alertsonly: bool = True, force: bool = False) -> List[Union[str, Dict[str, str]]]:
+        """The active alerts, from the vitals and the grid status."""
+        vitals = await self.vitals(force)
+        return readings.alerts(vitals, await self.get_status(force), solar_powerwall={}, alertsonly=alertsonly)
+
+    async def get_time_remaining(self, force: bool = False) -> Optional[float]:
+        """Backup time left in hours at the current home load."""
+        return readings.time_remaining(await self.get_status(force))
+
+    # ── Settings ────────────────────────────────────────────────────
+
+    async def get_reserve(self, scale: bool = True, force: bool = False) -> Optional[float]:
+        """The backup reserve in % (the Tesla app's scale by default)."""
+        return readings.get_reserve(await self.get_config(force), scale)
+
+    async def get_mode(self, force: bool = False) -> Optional[str]:
+        """The operation mode (``self_consumption``, ``autonomous``, ``backup``)."""
+        return readings.get_mode(await self.get_config(force))
+
+    async def get_grid_charging(self, force: bool = False) -> Optional[bool]:
+        """Whether the battery may charge from the grid."""
+        return readings.get_grid_charging(await self.get_config(force))
+
+    async def get_grid_export(self, force: bool = False) -> Optional[str]:
+        """The grid export rule (``battery_ok``, ``pv_only``, ``never``)."""
+        return readings.get_grid_export(await self.get_config(force))
+
+    async def write_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Change config.json values (dotted paths) and return the config as
+        written. Signed connection only; see
+        :meth:`TedapiClient.update_config <aiopytedapi.TedapiClient.update_config>`."""
+        try:
+            return await self.client.update_config(updates)
+        finally:
+            self._invalidate("config")
+
+    async def set_operation(self, level: Optional[float] = None, mode: Optional[str] = None) -> Dict[str, Any]:
+        """Set the backup reserve (Tesla app scale) and/or the operation mode."""
+        updates = config_updates.operation_updates(level, mode)
+        await self.write_config(updates)
+        return config_updates.operation_result(updates)
+
+    async def set_reserve(self, level: float) -> Dict[str, Any]:
+        """Set the backup reserve (Tesla app scale, 0-100)."""
+        return await self.set_operation(level=level)
+
+    async def set_mode(self, mode: str) -> Dict[str, Any]:
+        """Set the operation mode."""
+        return await self.set_operation(mode=mode)
+
+    async def set_grid_charging(self, mode: bool) -> bool:
+        """Allow (True) or stop (False) charging from the grid."""
+        await self.write_config(config_updates.grid_charging_updates(bool(mode)))
+        return True
+
+    async def set_grid_export(self, mode: str) -> bool:
+        """Set the grid export rule (``battery_ok``, ``pv_only``, ``never``)."""
+        await self.write_config(config_updates.grid_export_updates(mode))
+        return True
+
+    # ── Commands (signed connection) ────────────────────────────────
+
+    async def get_backup_events(self) -> Dict[str, Any]:
+        """``{"manual_backup": {...} | None, "backup_events": [...]}``."""
+        return (await self.client.get_backup_events()).to_dict(time.time())
+
+    async def schedule_max_backup(self, duration_seconds: int = 7200) -> bool:
+        """Hold the battery full for ``duration_seconds`` (at least 60)."""
+        await self.client.schedule_max_backup(duration_seconds)
+        return True
+
+    async def cancel_max_backup(self) -> bool:
+        """Cancel the manual backup event."""
+        await self.client.cancel_max_backup()
+        return True
+
+    async def go_off_grid(self, confirm: bool = False) -> Dict[str, Any]:
+        """Open the grid contactor: the home runs on battery and solar alone.
+        Needs ``confirm=True``. USE WITH EXTREME CARE, and check the grid
+        status afterwards."""
+        if not confirm:
+            raise ValueError("go_off_grid needs confirm=True")
+        try:
+            return (await self.client.go_off_grid()).to_dict()
+        finally:
+            self._invalidate("status", "device_controller")
+
+    async def request_black_start(self, confirm: bool = False) -> bool:
+        """Ask the gateway to start the off-grid transition now, for a
+        gateway that accepts :meth:`go_off_grid` and stays on the grid. Needs
+        ``confirm=True``. Not tested on hardware: USE WITH EXTREME CARE, and
+        check the grid status afterwards."""
+        if not confirm:
+            raise ValueError("request_black_start needs confirm=True")
+        try:
+            await self.client.request_black_start()
+        finally:
+            self._invalidate("status", "device_controller")
+        return True
+
+    async def reconnect_grid(self) -> Dict[str, Any]:
+        """Close the grid contactor. Check the grid status afterwards."""
+        try:
+            return (await self.client.reconnect_grid()).to_dict()
+        finally:
+            self._invalidate("status", "device_controller")
+
+    async def dispatch_battery_power(self, power_watts: float, duration_seconds: int) -> Dict[str, Any]:
+        """Run the battery at ``power_watts`` (positive discharges) for
+        ``duration_seconds``. USE AT YOUR OWN RISK: see
+        :meth:`TedapiClient.dispatch_battery_power <aiopytedapi.TedapiClient.dispatch_battery_power>`."""
+        await self.client.dispatch_battery_power(power_watts, duration_seconds)
+        return {"power_watts": float(power_watts), "duration_seconds": duration_seconds}
+
+    async def resume_battery_operation(self) -> Dict[str, bool]:
+        """End a dispatch and return to the configured operation."""
+        await self.client.resume_battery_operation()
+        return {"resume_battery_operation": True}

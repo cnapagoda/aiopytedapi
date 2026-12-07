@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+Everything the Powerwall TEDAPI integration used pypowerwall for, ported to asyncio from pypowerwall 0.25.0, so an asyncio app no longer needs pypowerwall.
+
+- **`Powerwall`**: a high-level client with pypowerwall's `Powerwall` methods, awaited: `poll("/api/...")` with the classic local API answers built from TEDAPI data, `power()`, `level()`, `grid_status()`, `vitals()`, `status()`, `system_status()`, `alerts()`, `get_time_remaining()`, `version()`, `din()`; settings (`get_`/`set_reserve`, `_mode`, `_grid_charging`, `_grid_export`, `set_operation()`, `write_config()`); and the commands below. Answers are cached for `cache_seconds`, and concurrent reads share one request. On the Powerwall 2 capture in the tests, its answers match pypowerwall's.
+- **Connections as pypowerwall's `tedapi_mode`**: `"v1r"` (signed, the customer password defaulting to the last 5 characters of the Wi-Fi password) and `"full"` (Gateway Wi-Fi, read-only).
+- **LAN to Wi-Fi failover** (`FailoverTransport`): after 3 failed requests on the home network the signed connection moves to the gateway's Wi-Fi address and retries the home network after 8 minutes, doubling after each failed retry up to about 2 hours. If the home network is down when the client starts, it starts on the Wi-Fi. A command over the Wi-Fi needs a read there within the last minute.
+- **Powerwall 3 vitals for every Powerwall**: the leader through the gateway, followers over the Gateway Wi-Fi (which backs off after a failure).
+- **Signed GraphQL queries** (`TedapiClient.query()`, `get_status()`, `get_device_controller()`, `get_components()`) with the extra signals pypowerwall asks for.
+- **System info** (`get_system_info()`, `get_firmware_version()`).
+- **Commands**: max backup (`schedule_max_backup()`, `cancel_max_backup()`, `get_backup_events()`), off-grid (`go_off_grid()`, `reconnect_grid()`, and `request_black_start()` for a gateway that accepts go off-grid and stays on the grid; not tested on hardware), battery dispatch (`dispatch_battery_power()`, `resume_battery_operation()`), and `update_config()`.
+- **Classic API with the customer login** (`NativeApi`): the lifetime energy counters of `/api/meters/aggregates` and the gateway's start time from `/api/status`. A failed endpoint serves its last answer for 5 minutes.
+- **Gateway scan** (`aiopytedapi.scan`): find gateways on a network.
+- **Builders without I/O** (`local_api`, `readings`, `vitals`, `meters`, `config_updates`), for code that fetches the gateway data itself.
+- **Tesla cloud** (`aiopytedapi.cloud`, the `cloud` extra, httpx with HTTP/2): Tesla sign-in, the Owner API energy-site settings (mode, reserve, grid charging and export, storm watch, off-grid reserve, tariff), registering a signed-connection key with the Powerwall, and pypowerwall's token files.
+- A routed request on the signed connection now works for the leader's own DIN (a site with several Powerwalls). A follower still needs the Gateway Wi-Fi.
+- **Read-only checks**: `get_internet_status()` (the gateway tests its internet connection), `scan_wifi_networks()`, `get_cellular_modem_info()` and `request_update_check()` (never asks for a download). The last three are not tested on hardware.
+- **Wall Connector readings**: `get_wall_connector_vitals()` and `get_wall_connector_lifetime_stats()`, routed through the gateway. Not tested on hardware.
+- The signed connection makes each request's RSA signature in a worker thread, so signing no longer holds up the event loop.
+- New exceptions: `QueryError`, `NotRoutableError`, `NotAvailableError`.
+
 ## 0.2.0 (2026-11-23)
 
 - Battery inventory: `BatteryInventory` lists each Powerwall (leader, follower, or behind a separate gateway) and its expansion packs, with DIN, serial and part number, and each unit's slot in its Powerwall's component readings. Built by `TedapiClient.get_battery_inventory()` or `BatteryInventory.from_payloads()`. Configured packs that don't report have no slot; unlisted packs found in the readings are included; phantom rows (no serial, almost no energy) are skipped.

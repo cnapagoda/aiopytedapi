@@ -18,14 +18,17 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Dict, Mapping, Optional, Tuple
+import time
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import aiohttp
 
 from ._proto import tedapi_pb2 as pb
 from .exceptions import (
     GatewayRejectedError,
+    NotRoutableError,
     NotSupportedError,
+    QueryError,
     SignedConnectionRequired,
     UnexpectedResponseError,
 )
@@ -34,16 +37,30 @@ from .keys import KeyInput, RsaKey, fingerprint, public_key_bytes, rsa_public_ke
 from .models import (
     EXPORT_LIMIT_KEY,
     IMPORT_LIMIT_KEY,
+    ISLAND_MODE_OFF_GRID,
+    ISLAND_MODE_RECONNECT,
+    ISLAND_RESULT_OK,
+    MAX_PRIORITY,
+    MIN_BACKUP_SECONDS,
     AuthorizedClient,
     AuthorizedClients,
+    BackupEvents,
     CalibrationDelayStatus,
+    CellularInfo,
+    IslandModeResult,
     NetworkStatus,
     Number,
     SiteLimits,
+    SystemInfo,
+    WallConnectorLifetimeStats,
+    WallConnectorVitals,
+    WifiNetwork,
     export_limit_value,
     import_limit_value,
+    validate_battery_dispatch,
     validate_calibration_delay,
 )
+from .queries import QueryRole, get_query
 from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
 
 _LOGGER = logging.getLogger(__name__)
@@ -108,10 +125,14 @@ class TedapiClient:
         self._din = await self.transport.get_din()
         return self._din
 
-    async def _send(self, envelope: pb.MessageEnvelope) -> pb.MessageEnvelope:
+    async def _send(self, envelope: pb.MessageEnvelope, *, device: Optional[str] = None) -> pb.MessageEnvelope:
         din = self._din if self._din is not None else await self.connect()
         envelope.recipient.din = din
-        return await self.transport.send(envelope, din)
+        if device is None:
+            return await self.transport.send(envelope, din)
+        if device != din and not self.transport.routes_followers:
+            raise NotRoutableError("this connection can't reach a follower Powerwall: use the Gateway Wi-Fi")
+        return await self.transport.send(envelope, din, device=device)
 
     @staticmethod
     def _read_envelope() -> pb.MessageEnvelope:
@@ -208,6 +229,217 @@ class TedapiClient:
             raise UnexpectedResponseError(f"{what}: the gateway did not acknowledge the config write")
         return config
 
+    async def update_config(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        """Change config.json values and return the config as written. Signed
+        connection only. ``updates`` maps dotted paths
+        (``site_info.backup_reserve_percent``) to values; missing parents are
+        created. The write carries the hash of the config it changed, so the
+        gateway refuses it if the config changed in between.
+
+        This writes whatever it's given: a wrong value can stop the Powerwall
+        working as set up. Prefer the specific setters."""
+        if not updates:
+            raise ValueError("no config values to update")
+        self._require_signed("writing the config")
+        _LOGGER.warning("Writing config.json: %s", ", ".join(sorted(updates)))
+        return await self._update_config(dict(updates), "writing the config")
+
+    # ── Live data (signed queries) ───────────────────────────────────
+
+    async def query(self, role: QueryRole | str, *, device: Optional[str] = None) -> Dict[str, Any]:
+        """Run one of the gateway's signed GraphQL queries and return its JSON
+        answer. ``device`` is a follower Powerwall's DIN, to ask that
+        Powerwall (Gateway Wi-Fi only). Read-only; both connections.
+
+        Raises QueryError when the gateway answers with query errors and no
+        data, UnexpectedResponseError when the answer isn't a JSON object."""
+        query = get_query(role)
+        envelope = self._read_envelope()
+        request = envelope.graphql.query_request
+        request.format = 2
+        request.query.version = 1
+        request.query.text = query.text
+        request.signature = query.signature
+        request.variables.value = query.variables
+        what = f"the {QueryRole(role).value} query"
+        reply = self._reply(await self._send(envelope, device=device), "graphql", "query_response", what)
+        if not reply.data:
+            if reply.errors:
+                raise QueryError([(error.code, error.message) for error in reply.errors])
+            raise UnexpectedResponseError(f"{what}: the answer has no data")
+        if reply.errors:
+            _LOGGER.debug("%s answered with %d errors", what, len(reply.errors))
+        try:
+            data = json.loads(reply.data)
+        except ValueError as err:
+            raise UnexpectedResponseError(f"{what}: the answer could not be decoded") from err
+        if not isinstance(data, dict):
+            raise UnexpectedResponseError(f"{what}: the answer is not an object")
+        return data
+
+    async def get_status(self) -> Dict[str, Any]:
+        """The gateway status: ``control`` (meter aggregates, battery blocks,
+        islanding, system status, alerts), ``esCan`` (Powerwall 2 and
+        Powerwall+ CAN bus devices), ``neurio``, ``pw3Can`` and ``system``.
+        Read-only; both connections."""
+        return await self.query(QueryRole.DEVICE_CONTROLLER_BASIC)
+
+    async def get_device_controller(self) -> Dict[str, Any]:
+        """The status plus ``components`` (MSA components: Powerwall 2
+        modules, inverters, the gateway's sync board), ``teslaRemoteMeter``
+        and ``ieee20305``. Read-only; both connections."""
+        return await self.query(QueryRole.DEVICE_CONTROLLER_FULL)
+
+    async def get_components(self, din: Optional[str] = None) -> Dict[str, Any]:
+        """A Powerwall 3's components (``pch`` inverter, ``bms``/``hvp``
+        battery, ``pws`` PV strings, ``baggr``) and ``pw3Can``. Read-only.
+
+        Without ``din``: the gateway's own Powerwall, asked directly (a site
+        with one Powerwall). With ``din``: that Powerwall, asked through the
+        gateway, as pypowerwall asks each Powerwall of a site with several.
+        Only the Gateway Wi-Fi connection reaches a follower."""
+        return await self.query(QueryRole.COMPONENTS, device=din)
+
+    async def get_system_info(self) -> SystemInfo:
+        """The gateway's firmware version and identity. Read-only; both
+        connections."""
+        envelope = self._read_envelope()
+        envelope.common.get_system_info_request.SetInParent()
+        reply = self._reply(await self._send(envelope), "common", "get_system_info_response", "the system info")
+        return SystemInfo.from_proto(reply)
+
+    async def get_firmware_version(self) -> str:
+        """The gateway's firmware version, e.g. ``"25.10.1 a1b2c3d4"``."""
+        return (await self.get_system_info()).version
+
+    # ── Backup events (max backup) ───────────────────────────────────
+
+    async def get_backup_events(self) -> BackupEvents:
+        """The manual backup event (max backup), if any, and the scheduled
+        backup events. Read-only; signed connection only."""
+        self._require_signed("reading the backup events")
+        envelope = self._command_envelope()
+        envelope.teg.get_backup_events_request.SetInParent()
+        reply = self._reply(
+            await self._send(envelope), "teg", "get_backup_events_response", "reading the backup events"
+        )
+        return BackupEvents.from_proto(reply)
+
+    async def cancel_max_backup(self) -> None:
+        """Cancel the manual backup event. Signed connection only."""
+        self._require_signed("cancelling max backup")
+        envelope = self._command_envelope()
+        envelope.teg.cancel_manual_backup_event_request.SetInParent()
+        self._reply(await self._send(envelope), "teg", "cancel_manual_backup_event_response", "cancelling max backup")
+        _LOGGER.warning("Cancelled max backup")
+
+    async def schedule_max_backup(self, duration_seconds: int = 7200) -> None:
+        """Hold the battery full (max backup) from now for
+        ``duration_seconds`` (at least 60). Any manual backup event is
+        cancelled first: the gateway needs that before it accepts a new one.
+        Signed connection only."""
+        if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
+            raise ValueError("duration_seconds must be an integer")
+        duration = max(MIN_BACKUP_SECONDS, duration_seconds)
+        self._require_signed("scheduling max backup")
+        try:
+            await self.cancel_max_backup()
+        except GatewayRejectedError as err:
+            # Nothing to cancel is fine; the schedule below reports real trouble.
+            _LOGGER.debug("Cancelling before max backup failed: %s", err)
+        envelope = self._command_envelope()
+        info = envelope.teg.schedule_manual_backup_event_request.scheduling_info
+        info.start_time.seconds = int(time.time())
+        info.duration_seconds = duration
+        info.priority = MAX_PRIORITY
+        self._reply(await self._send(envelope), "teg", "schedule_manual_backup_event_response", "scheduling max backup")
+        _LOGGER.warning("Scheduled max backup for %d s", duration)
+
+    # ── Island mode (off-grid) ───────────────────────────────────────
+
+    async def _set_island_mode(self, mode: int, force: bool, what: str) -> IslandModeResult:
+        self._require_signed(what)
+        envelope = self._command_envelope()
+        request = envelope.teg.setIslandModeRequest
+        request.mode = mode
+        request.force = force
+        answer = await self._send(envelope)
+        self._check_error(answer, what)
+        result: Optional[int] = None
+        if answer.WhichOneof("payload") == "teg" and answer.teg.WhichOneof("message") == "setIslandModeResponse":
+            result = answer.teg.setIslandModeResponse.result
+        if result != ISLAND_RESULT_OK:
+            _LOGGER.warning("%s: the gateway answered result %s (1 is success)", what, result)
+        return IslandModeResult(mode, force, result)
+
+    async def go_off_grid(self) -> IslandModeResult:
+        """Open the grid contactor: the site runs from the Powerwall alone
+        (intentional islanding) until :meth:`reconnect_grid`. Signed
+        connection only.
+
+        Everything in the home runs from the battery: when it's empty, the
+        power goes off. Check ``result.ok``: other results are undocumented."""
+        _LOGGER.warning("Going off-grid")
+        return await self._set_island_mode(ISLAND_MODE_OFF_GRID, True, "going off-grid")
+
+    async def reconnect_grid(self) -> IslandModeResult:
+        """Close the grid contactor after :meth:`go_off_grid`. Signed
+        connection only."""
+        _LOGGER.warning("Reconnecting to the grid")
+        return await self._set_island_mode(ISLAND_MODE_RECONNECT, False, "reconnecting to the grid")
+
+    async def request_black_start(self) -> None:
+        """Ask the gateway to start the off-grid transition now (its
+        black-start request). For a gateway that accepts :meth:`go_off_grid`
+        and stays on the grid: send this after it, then check the grid
+        status. Signed connection only. Firmware without the command raises
+        NotSupportedError.
+
+        Not tested on hardware by this library. The warning of
+        :meth:`go_off_grid` applies: the home runs from the battery alone."""
+        self._require_signed("requesting a black start")
+        envelope = self._command_envelope()
+        envelope.teg.triggerIslandingBlackStartRequest.SetInParent()
+        # The answer's shape is unconfirmed: only an error answer is a failure.
+        self._check_error(await self._send(envelope), "requesting a black start")
+        _LOGGER.warning("Black start requested")
+
+    # ── Battery dispatch ─────────────────────────────────────────────
+
+    async def dispatch_battery_power(self, power_watts: Number, duration_seconds: int) -> None:
+        """Run the battery at ``power_watts`` for ``duration_seconds`` (1 to
+        86400): positive discharges, negative charges, zero holds. Signed
+        connection only. Firmware without the command raises
+        NotSupportedError.
+
+        Use at your own risk: a dispatch overrides the backup reserve and grid
+        export settings, and could void your warranty. The acknowledgement
+        confirms the gateway accepted it, not the power the battery runs at."""
+        validate_battery_dispatch(power_watts, duration_seconds)
+        self._require_signed("battery dispatch")
+        envelope = self._command_envelope()
+        command = envelope.teg.dispatch_battery_power_request.real_power
+        command.power_watts = float(power_watts)
+        command.duration_seconds = duration_seconds
+        self._reply(await self._send(envelope), "teg", "dispatch_battery_power_response", "battery dispatch")
+        action = "discharge" if power_watts > 0 else "charge" if power_watts < 0 else "hold"
+        _LOGGER.warning(
+            "Battery dispatch accepted: %s %g W for %d s. A dispatch overrides the backup reserve and grid "
+            "export settings and could void your warranty.",
+            action,
+            abs(float(power_watts)),
+            duration_seconds,
+        )
+
+    async def resume_battery_operation(self) -> None:
+        """End a battery dispatch: the Powerwall goes back to its operating
+        mode. Signed connection only."""
+        self._require_signed("resuming battery operation")
+        envelope = self._command_envelope()
+        envelope.teg.dispatch_battery_power_request.resume_device_mode.SetInParent()
+        self._reply(await self._send(envelope), "teg", "dispatch_battery_power_response", "resuming battery operation")
+        _LOGGER.warning("Battery operation resumed")
+
     # ── Battery inventory ────────────────────────────────────────────
 
     async def get_battery_inventory(self, components: Optional[Mapping[str, Any]] = None) -> BatteryInventory:
@@ -234,6 +466,81 @@ class TedapiClient:
         envelope.common.get_networking_status_request.SetInParent()
         reply = self._reply(await self._send(envelope), "common", "get_networking_status_response", "network status")
         return NetworkStatus.from_proto(reply)
+
+    async def get_internet_status(self) -> NetworkStatus:
+        """Ask the gateway to test its internet connection now, and return
+        each interface's result (link, internet, Tesla's servers). Read-only;
+        both connections. Firmware without the check raises
+        NotSupportedError."""
+        envelope = self._read_envelope()
+        envelope.common.check_internet_request.SetInParent()
+        reply = self._reply(await self._send(envelope), "common", "check_internet_response", "the internet check")
+        return NetworkStatus.from_internet_check(reply)
+
+    async def scan_wifi_networks(
+        self, max_seconds: Optional[int] = None, max_networks: Optional[int] = None
+    ) -> List[WifiNetwork]:
+        """The Wi-Fi networks the gateway sees, after a scan of up to
+        ``max_seconds`` returning at most ``max_networks`` (the gateway's
+        defaults when left out). Changes no setting. Not tested on hardware
+        by this library."""
+        for name, value in (("max_seconds", max_seconds), ("max_networks", max_networks)):
+            if value is not None and (type(value) is not int or not 1 <= value <= 255):
+                raise ValueError(f"{name} must be an integer from 1 to 255")
+        envelope = self._read_envelope()
+        request = envelope.common.wifi_scan_request
+        request.SetInParent()
+        if max_seconds is not None:
+            request.max_scan_duration_s = max_seconds
+        if max_networks is not None:
+            request.maximum_total_aps = max_networks
+        reply = self._reply(await self._send(envelope), "common", "wifi_scan_response", "the Wi-Fi scan")
+        return [WifiNetwork.from_proto(network) for network in reply.wifi_networks]
+
+    async def get_cellular_modem_info(self) -> CellularInfo:
+        """The gateway's cellular modem identity. Read-only. A Powerwall 3
+        on firmware 26.34.3 doesn't implement it (NotSupportedError)."""
+        envelope = self._read_envelope()
+        envelope.common.get_cellular_info_request.SetInParent()
+        reply = self._reply(await self._send(envelope), "common", "get_cellular_info_response", "the cellular info")
+        return CellularInfo.from_proto(reply)
+
+    async def request_update_check(self) -> None:
+        """Ask the gateway to look for a firmware update now. It never asks
+        for a download: the gateway keeps installing updates on Tesla's
+        schedule. The answer carries no data. Not tested on hardware by this
+        library."""
+        envelope = self._read_envelope()
+        envelope.common.check_for_update_request.download_if_available = False
+        envelope.common.check_for_update_request.SetInParent()
+        self._reply(await self._send(envelope), "common", "check_for_update_response", "the update check")
+
+    # ── Wall Connector ───────────────────────────────────────────────
+
+    async def get_wall_connector_vitals(self, din: str) -> WallConnectorVitals:
+        """The live readings of the Wall Connector ``din``, asked through
+        the gateway. Read-only. Not tested on hardware by this library: only
+        a connection that routes to other devices (the Gateway Wi-Fi) can
+        send it, and the route to a Wall Connector is unconfirmed."""
+        envelope = self._read_envelope()
+        envelope.wc.get_vitals_request.SetInParent()
+        reply = self._reply(
+            await self._send(envelope, device=din), "wc", "get_vitals_response", "the Wall Connector vitals"
+        )
+        return WallConnectorVitals.from_proto(reply)
+
+    async def get_wall_connector_lifetime_stats(self, din: str) -> WallConnectorLifetimeStats:
+        """The lifetime counters of the Wall Connector ``din``. Read-only;
+        the notes of :meth:`get_wall_connector_vitals` apply."""
+        envelope = self._read_envelope()
+        envelope.wc.get_lifetime_stats_request.SetInParent()
+        reply = self._reply(
+            await self._send(envelope, device=din),
+            "wc",
+            "get_lifetime_stats_response",
+            "the Wall Connector lifetime statistics",
+        )
+        return WallConnectorLifetimeStats.from_proto(reply)
 
     # ── Site import / export limits ──────────────────────────────────
 

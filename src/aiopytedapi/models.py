@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import base64
 import math
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from ipaddress import IPv4Address
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from google.protobuf.internal.enum_type_wrapper import EnumTypeWrapper
+from google.protobuf.json_format import MessageToDict
 
 from ._proto import tedapi_pb2 as pb
 from .keys import fingerprint
@@ -171,6 +173,16 @@ class NetworkStatus:
             wifi_security_type=(
                 enum_name(pb.WifiNetworkSecurityType, response.wifi_config.security_type) if has_config else None
             ),
+        )
+
+    @classmethod
+    def from_internet_check(cls, response: pb.CommonAPICheckInternetResponse) -> NetworkStatus:
+        """The interfaces of an internet check's answer (it has no Wi-Fi
+        network details)."""
+        return cls(
+            wifi=NetworkInterfaceStatus.from_proto(response.wifi) if response.HasField("wifi") else None,
+            eth=NetworkInterfaceStatus.from_proto(response.eth) if response.HasField("eth") else None,
+            gsm=NetworkInterfaceStatus.from_proto(response.gsm) if response.HasField("gsm") else None,
         )
 
     @property
@@ -402,3 +414,369 @@ class AuthorizedClients:
             "clients": [client.to_dict(details=details, current_key=current_key) for client in self.clients],
             "enable_line_switch_off": self.enable_line_switch_off,
         }
+
+
+# ── System info (firmware) ───────────────────────────────────────────
+
+
+def _githash(value: bytes) -> str:
+    """A firmware githash as text: printable ASCII as is, else hex."""
+    try:
+        text = value.decode("ascii")
+    except UnicodeDecodeError:
+        return value.hex()
+    return text if text.isprintable() else value.hex()
+
+
+@dataclass(frozen=True)
+class RadioDevice:
+    """A gateway radio's regulatory identity (Wi-Fi module, cellular modem)."""
+
+    company: str
+    model: str
+    fcc_id: str
+    ic: str
+
+    @classmethod
+    def from_proto(cls, message: pb.RadioDevice) -> RadioDevice:
+        return cls(message.company.value, message.model.value, message.fcc_id.value, message.ic.value)
+
+
+@dataclass(frozen=True)
+class SystemInfo:
+    """The gateway's firmware version and identity. Read-only; both
+    connections.
+
+    ``version`` is the firmware version string, e.g. ``"25.10.1 a1b2c3d4"``.
+    The serial number and DIN identify the site: kept out of ``repr``."""
+
+    version: str
+    githash: str
+    din: str = field(repr=False)
+    part_number: str
+    serial_number: str = field(repr=False)
+    device_type: int
+    system_update: Dict[str, Any] = field(repr=False)
+    installed_firmware_signature: str = field(repr=False)
+    offline_firmware_signature: str = field(repr=False)
+    wireless: Tuple[RadioDevice, ...] = ()
+
+    @classmethod
+    def from_proto(cls, message: pb.CommonAPIGetSystemInfoResponse) -> SystemInfo:
+        from google.protobuf.json_format import MessageToDict  # noqa: PLC0415 - rarely needed
+
+        return cls(
+            version=message.version.text,
+            githash=_githash(message.version.githash),
+            din=message.din,
+            part_number=message.gateway.part_number,
+            serial_number=message.gateway.serial_number,
+            device_type=message.device_type,
+            system_update=MessageToDict(message.system_update, preserving_proto_field_name=True),
+            installed_firmware_signature=message.installed_firmware_signature.hex(),
+            offline_firmware_signature=message.offline_firmware_signature.hex(),
+            wireless=tuple(RadioDevice.from_proto(device) for device in message.wireless.device),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """pypowerwall's ``get_firmware_version(details=True)`` shape, with the
+        enums left as numbers."""
+        return {
+            "system": {
+                "gateway": {"partNumber": self.part_number, "serialNumber": self.serial_number},
+                "din": self.din,
+                "version": {"text": self.version, "githash": self.githash},
+                "deviceType": self.device_type,
+                "systemUpdate": self.system_update,
+                "installedFirmwareSignature": self.installed_firmware_signature,
+                "offlineFirmwareSignature": self.offline_firmware_signature,
+                "wireless": {
+                    "device": [
+                        {"company": d.company, "model": d.model, "fcc_id": d.fcc_id, "ic": d.ic} for d in self.wireless
+                    ]
+                },
+            }
+        }
+
+
+# ── Backup events (max backup) ───────────────────────────────────────
+
+#: The priority a manual backup event is scheduled with (the highest).
+MAX_PRIORITY = (1 << 64) - 1
+#: The shortest manual backup event the library schedules (seconds).
+MIN_BACKUP_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class ManualBackupEvent:
+    """The manual backup event (max backup): the battery is held full from
+    ``start_time`` for ``duration_seconds``. Times are Unix seconds."""
+
+    start_time: int
+    duration_seconds: int
+    priority: int
+
+    @property
+    def end_time(self) -> int:
+        return self.start_time + self.duration_seconds
+
+    def active(self, now: Optional[float] = None) -> bool:
+        """Whether the event is running at ``now`` (default: the current time).
+        An expired event stays listed until it's cancelled or replaced."""
+        return int(time.time() if now is None else now) < self.end_time
+
+
+@dataclass(frozen=True)
+class BackupEvent:
+    """A scheduled backup event, e.g. one Storm Watch set."""
+
+    id: str
+    name: str
+    start_time: int
+    duration_seconds: int
+    priority: int
+
+
+@dataclass(frozen=True)
+class BackupEvents:
+    """The gateway's manual backup event (if any) and scheduled backup
+    events. Read-only; signed connection."""
+
+    manual_backup: Optional[ManualBackupEvent]
+    backup_events: Tuple[BackupEvent, ...] = ()
+
+    @classmethod
+    def from_proto(cls, message: pb.TEGAPIGetBackupEventsResponse) -> BackupEvents:
+        manual = None
+        if message.HasField("manual_backup_event"):
+            info = message.manual_backup_event.scheduling_info
+            manual = ManualBackupEvent(info.start_time.seconds, info.duration_seconds, info.priority)
+        events = tuple(
+            BackupEvent(
+                event.id,
+                event.name,
+                event.scheduling_info.start_time.seconds,
+                event.scheduling_info.duration_seconds,
+                event.scheduling_info.priority,
+            )
+            for event in message.backup_events
+        )
+        return cls(manual, events)
+
+    def to_dict(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """pypowerwall's ``get_backup_events()`` shape."""
+        manual = self.manual_backup
+        return {
+            "manual_backup": None
+            if manual is None
+            else {
+                "start_time": manual.start_time,
+                "duration_seconds": manual.duration_seconds,
+                "end_time": manual.end_time,
+                "active": manual.active(now),
+                "priority": manual.priority,
+            },
+            "backup_events": [
+                {
+                    "id": event.id,
+                    "name": event.name,
+                    "start_time": event.start_time,
+                    "duration_seconds": event.duration_seconds,
+                    "priority": event.priority,
+                }
+                for event in self.backup_events
+            ],
+        }
+
+
+# ── Island mode (off-grid) and battery dispatch ──────────────────────
+
+#: Island mode: open the grid contactor (go off-grid), with force.
+ISLAND_MODE_OFF_GRID = 6
+#: Island mode: close the grid contactor (reconnect).
+ISLAND_MODE_RECONNECT = 1
+#: The island mode result the gateway answers on success.
+ISLAND_RESULT_OK = 1
+#: The longest battery dispatch (seconds): one day.
+MAX_DISPATCH_SECONDS = 86400
+
+
+@dataclass(frozen=True)
+class IslandModeResult:
+    """The gateway's answer to an island mode request. ``result`` 1 is the
+    observed success value; others are undocumented, and None means the
+    answer had no result."""
+
+    mode: int
+    force: bool
+    result: Optional[int]
+
+    @property
+    def ok(self) -> bool:
+        return self.result == ISLAND_RESULT_OK
+
+    def to_dict(self) -> Dict[str, Any]:
+        """pypowerwall's ``go_off_grid()`` / ``reconnect_grid()`` shape."""
+        return {"mode": self.mode, "force": self.force, "result": self.result}
+
+
+def validate_battery_dispatch(power_watts: Number, duration_seconds: int) -> None:
+    """Raise ValueError unless ``power_watts`` is a finite number (positive
+    discharges, negative charges, zero holds) and ``duration_seconds`` an int
+    from 1 to 86400."""
+    if isinstance(power_watts, bool) or not isinstance(power_watts, (int, float)):
+        raise ValueError("power_watts must be a finite number")
+    try:
+        finite = math.isfinite(power_watts)
+    except OverflowError:
+        finite = False
+    if not finite:
+        raise ValueError("power_watts must be a finite number")
+    if type(duration_seconds) is not int or not 1 <= duration_seconds <= MAX_DISPATCH_SECONDS:
+        raise ValueError(f"duration_seconds must be an integer from 1 to {MAX_DISPATCH_SECONDS}")
+
+
+# ── Wi-Fi scan, cellular info ────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class WifiNetwork:
+    """A Wi-Fi network the gateway sees."""
+
+    ssid: str
+    rssi: Optional[int] = None  # dBm
+    signal_strength_percent: Optional[int] = None
+    security_type: str = "WIFI_NETWORK_SECURITY_TYPE_INVALID"
+
+    @classmethod
+    def from_proto(cls, network: pb.WifiNetwork) -> WifiNetwork:
+        has_rssi = network.HasField("rssi")
+        percent = (
+            network.rssi.signal_strength_percent.value
+            if has_rssi and network.rssi.HasField("signal_strength_percent")
+            else None
+        )
+        # The newer ``rssi`` message wins over the older plain value.
+        rssi = network.rssi.value if has_rssi else (network.rssiValue or None)
+        return cls(
+            ssid=network.ssid,
+            rssi=rssi,
+            signal_strength_percent=percent,
+            security_type=enum_name(pb.WifiNetworkSecurityType, network.securityType),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ssid": self.ssid,
+            "rssi": self.rssi,
+            "signal_strength_percent": self.signal_strength_percent,
+            "security_type": self.security_type,
+        }
+
+
+@dataclass(frozen=True)
+class CellularInfo:
+    """The gateway's cellular modem: its eSIM identifier (EID) and the
+    profiles it supports."""
+
+    eid: Optional[str] = field(default=None, repr=False)
+    supported_profiles: Tuple[int, ...] = ()
+
+    @classmethod
+    def from_proto(cls, response: pb.CommonAPIGetCellularInfoResponse) -> CellularInfo:
+        return cls(
+            eid=(response.eid.value or None) if response.HasField("eid") else None,
+            supported_profiles=tuple(response.supported_profiles),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"eid": self.eid, "supported_profiles": list(self.supported_profiles)}
+
+
+# ── Wall Connector ───────────────────────────────────────────────────
+
+
+def _wrapped(message: Any, name: str) -> Optional[float]:
+    """A wrapper-typed field's value, or None when the device left it out."""
+    return float(getattr(message, name).value) if message.HasField(name) else None
+
+
+@dataclass(frozen=True)
+class WallConnectorVitals:
+    """A Wall Connector's live readings. ``raw`` holds every field the
+    device sent, by its schema name (it includes the vehicle's VIN)."""
+
+    uptime_seconds: int = 0
+    contactor_closed: bool = False
+    vehicle_connected: bool = False
+    fault_status: str = "WC_FAULT_STATUS_STATE_INVALID"
+    alerts: Tuple[int, ...] = ()
+    power_watts: Optional[float] = None
+    line_current_amps: Optional[float] = None
+    grid_voltage: Optional[float] = None
+    grid_frequency: Optional[float] = None
+    session_seconds: int = 0
+    session_energy_wh: Optional[float] = None
+    pcba_temperature: Optional[float] = None  # °C
+    handle_temperature: Optional[float] = None  # °C
+    mcu_temperature: Optional[float] = None  # °C
+    vin: Optional[str] = field(default=None, repr=False)
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_proto(cls, response: pb.WCAPIGetVitalsResponse) -> WallConnectorVitals:
+        vitals = response.vitals
+        has_grid = vitals.HasField("ac_measurement_grid")
+        return cls(
+            uptime_seconds=vitals.uptime_s,
+            contactor_closed=vitals.contactor_closed,
+            vehicle_connected=vitals.vehicle_connected,
+            fault_status=enum_name(pb.WCFaultStatusState, vitals.fault_status),
+            alerts=tuple(vitals.alerts),
+            power_watts=_wrapped(vitals, "instantaneous_power_watts"),
+            line_current_amps=_wrapped(vitals, "instantaneous_line_current"),
+            grid_voltage=vitals.ac_measurement_grid.voltage_vrms if has_grid else None,
+            grid_frequency=vitals.ac_measurement_grid.frequency_hz if has_grid else None,
+            session_seconds=vitals.session_duration_s,
+            session_energy_wh=vitals.session_energy.energy_wh if vitals.HasField("session_energy") else None,
+            pcba_temperature=vitals.pcba_temp_c,
+            handle_temperature=vitals.handle_temp_c,
+            mcu_temperature=vitals.mcu_temp_c,
+            vin=(vitals.vin.value or None) if vitals.HasField("vin") else None,
+            raw=MessageToDict(vitals, preserving_proto_field_name=True),
+        )
+
+
+@dataclass(frozen=True)
+class WallConnectorLifetimeStats:
+    """A Wall Connector's lifetime counters."""
+
+    uptime_seconds: int = 0
+    alert_count: int = 0
+    contactor_cycles: int = 0
+    contactor_cycles_loaded: int = 0
+    connector_cycles: int = 0
+    thermal_foldbacks: int = 0
+    average_startup_temperature: float = 0.0  # °C
+    charge_starts: int = 0
+    charging_seconds: int = 0
+    charging_energy_wh: Optional[float] = None
+
+    @classmethod
+    def from_proto(cls, response: pb.WCAPIGetLifetimeStatsResponse) -> WallConnectorLifetimeStats:
+        stats = response.lifetime_stats
+        return cls(
+            uptime_seconds=stats.uptime_s,
+            alert_count=stats.alert_count,
+            contactor_cycles=stats.contactor_cycles,
+            contactor_cycles_loaded=stats.contactor_cycles_loaded,
+            connector_cycles=stats.connector_cycles,
+            thermal_foldbacks=stats.thermal_foldbacks,
+            average_startup_temperature=stats.avg_startup_temp_c,
+            charge_starts=stats.charge_starts,
+            charging_seconds=stats.charging_time_s,
+            charging_energy_wh=stats.charging_energy.energy_wh if stats.HasField("charging_energy") else None,
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return dict(self.__dict__)

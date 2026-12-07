@@ -28,7 +28,7 @@ import struct
 import time
 import uuid
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Optional
 
 import aiohttp
 from google.protobuf.message import DecodeError
@@ -41,6 +41,7 @@ from .exceptions import (
     KeyNotAuthorizedError,
     KeyPendingVerificationError,
     MessageFaultError,
+    NotRoutableError,
     UnexpectedResponseError,
 )
 from .keys import RsaKey
@@ -87,6 +88,15 @@ def signature_payload(din: str, expires_at: int, message: bytes) -> bytes:
     )
 
 
+def _routed(envelope: pb.MessageEnvelope, din: str, device: str) -> pb.MessageEnvelope:
+    """``envelope`` as a request routed by the gateway ``din`` to ``device``."""
+    routed = pb.MessageEnvelope()
+    routed.CopyFrom(envelope)
+    routed.sender.din = din
+    routed.recipient.din = device
+    return routed
+
+
 class Transport(ABC):
     """Sends a request :class:`MessageEnvelope` and returns the gateway's
     answer envelope."""
@@ -110,9 +120,16 @@ class Transport(ABC):
     async def get_din(self) -> str:
         """The gateway's DIN (Device Identification Number)."""
 
+    #: True when the transport can reach a follower Powerwall (a query
+    #: addressed to its own DIN).
+    routes_followers: bool = False
+
     @abstractmethod
-    async def send(self, envelope: pb.MessageEnvelope, din: str) -> pb.MessageEnvelope:
-        """Send ``envelope`` to the gateway ``din`` and return its answer."""
+    async def send(self, envelope: pb.MessageEnvelope, din: str, *, device: Optional[str] = None) -> pb.MessageEnvelope:
+        """Send ``envelope`` to the gateway ``din`` and return its answer.
+        ``device`` is a Powerwall's DIN, for a request routed through the
+        gateway to that Powerwall: sent by the gateway's DIN to ``device``, as
+        pypowerwall asks each Powerwall of a site with several."""
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> tuple[int, bytes]:
         """One HTTPS request to the gateway: (status, body). Connection
@@ -232,14 +249,22 @@ class SignedTransport(Transport):
         return routable.SerializeToString()
 
     async def _post(self, envelope_bytes: bytes, din: str) -> tuple[int, bytes]:
+        # The RSA signature takes a few milliseconds: it's made in a worker
+        # thread, so the event loop keeps running.
         return await self._request(
             "POST",
             "/tedapi/v1r",
-            data=self._signed_request(envelope_bytes, din),
+            data=await asyncio.to_thread(self._signed_request, envelope_bytes, din),
             headers={"Content-Type": "application/octet-stream"},
         )
 
-    async def send(self, envelope: pb.MessageEnvelope, din: str) -> pb.MessageEnvelope:
+    async def send(self, envelope: pb.MessageEnvelope, din: str, *, device: Optional[str] = None) -> pb.MessageEnvelope:
+        if device is not None:
+            if device != din:
+                # The key is registered on the leader only (pypowerwall: v1r
+                # can't route queries to a follower).
+                raise NotRoutableError("the signed connection can't reach a follower Powerwall: use the Gateway Wi-Fi")
+            envelope = _routed(envelope, din, device)
         envelope_bytes = envelope.SerializeToString()
         async with self._lock:
             status, body = await self._post(envelope_bytes, din)
@@ -289,7 +314,10 @@ class SignedTransport(Transport):
 class WifiTransport(Transport):
     """The Gateway Wi-Fi connection: ``/tedapi/v1`` with the Wi-Fi password
     (HTTP Basic auth), reachable only on the gateway's own Wi-Fi network.
-    Read-only: it can't send signed commands."""
+    Read-only: it can't send signed commands. It reaches follower Powerwalls
+    through the gateway (``/tedapi/device/<din>/v1``)."""
+
+    routes_followers = True
 
     def __init__(
         self, session: aiohttp.ClientSession, password: str, *, host: str = WIFI_HOST, timeout: float = DEFAULT_TIMEOUT
@@ -315,14 +343,16 @@ class WifiTransport(Transport):
             raise UnexpectedResponseError("the gateway returned an empty DIN")
         return din
 
-    async def send(self, envelope: pb.MessageEnvelope, din: str) -> pb.MessageEnvelope:
+    async def send(self, envelope: pb.MessageEnvelope, din: str, *, device: Optional[str] = None) -> pb.MessageEnvelope:
         message = pb.Message()
-        message.message.CopyFrom(envelope)
-        message.tail.value = 1
+        # A routed request goes on the Powerwall's own path, with tail 2 (as
+        # pypowerwall sends it).
+        message.message.CopyFrom(envelope if device is None else _routed(envelope, din, device))
+        message.tail.value = 1 if device is None else 2
         async with self._lock:
             status, body = await self._request(
                 "POST",
-                "/tedapi/v1",
+                "/tedapi/v1" if device is None else f"/tedapi/device/{device}/v1",
                 data=message.SerializeToString(),
                 headers={"Content-Type": "application/octet-stream", **self._auth_header},
             )

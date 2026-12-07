@@ -1,0 +1,84 @@
+{
+  "vin": "1118431-00-L--GATEWAY_SERIAL",
+  "default_real_mode": "self_consumption",
+  "site_info": {
+    "site_name": "Test Site",
+    "timezone": "America/Los_Angeles",
+    "backup_reserve_percent": 24,
+    "battery_commission_date": "2021-09-25T16:05:08-07:00",
+    "nominal_system_energy_ac": 54,
+    "nominal_system_power_ac": 20,
+    "max_site_meter_power_ac": 1000000000,
+    "min_site_meter_power_ac": -1000000000,
+    "panel_max_current": 200,
+    "grid_code": "60Hz_240V_s_UL1741SA:2019_California",
+    "country": "United States",
+    "state": "California",
+    "utility": "Southern California Edison",
+    "customer_preferred_export_rule": "pv_only"
+  },
+  "meters": [
+    {
+      "location": "site",
+      "type": "neurio_w2_tcp",
+      "cts": [
+        true,
+        true,
+        true,
+        false
+      ],
+      "inverted": [
+        false,
+        false,
+        false,
+        false
+      ],
+      "connection": {
+        "device_serial": "NEURIO_SERIAL_1"
+      },
+      "real_power_scale_factor": 1
+    },
+    {
+      "location": "solar",
+      "type": "neurio_w2_tcp",
+      "cts": [
+        false,
+        false,
+        true,
+        false
+      ],
+      "inverted": [
+        false,
+        false,
+        false,
+        false
+      ],
+      "connection": {
+        "device_serial": "NEURIO_SERIAL_1"
+      },
+      "real_power_scale_factor": 2
+    }
+  ],
+  "battery_blocks": [
+    {
+      "type": "Powerwall2",
+      "vin": "1092170-05-J--PACKAGE_SERIAL_1",
+      "battery_expansions": []
+    },
+    {
+      "type": "Powerwall2",
+      "vin": "1092170-05-J--PACKAGE_SERIAL_2",
+      "battery_expansions": []
+    },
+    {
+      "type": "Powerwall2",
+      "vin": "1092170-05-J--PACKAGE_SERIAL_3",
+      "battery_expansions": []
+    },
+    {
+      "type": "Powerwall2",
+      "vin": "1092170-13-J--PACKAGE_SERIAL_4",
+      "battery_expansions": []
+    }
+  ]
+}

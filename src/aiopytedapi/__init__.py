@@ -3,6 +3,10 @@
 Talks to the gateway over the signed connection (an RSA key registered with
 the gateway) or the Gateway Wi-Fi connection (the Wi-Fi password). Uses an
 aiohttp session the caller provides.
+
+:class:`Powerwall` is the high-level client, with pypowerwall's ``Powerwall``
+methods; :class:`TedapiClient` sends single TEDAPI requests. The Tesla cloud
+side (sign-in, Owner API) is in :mod:`aiopytedapi.cloud`, an optional extra.
 """
 
 from __future__ import annotations
@@ -16,22 +20,40 @@ from .exceptions import (
     KeyNotAuthorizedError,
     KeyPendingVerificationError,
     MessageFaultError,
+    NotAvailableError,
+    NotRoutableError,
     NotSupportedError,
+    QueryError,
     SignedConnectionRequired,
     TedapiError,
     UnexpectedResponseError,
 )
+from .failover import FailoverTransport
 from .inventory import BatteryInventory, BatteryUnit, UnitRole, split_din
 from .keys import RsaKey, fingerprint, public_key_bytes, rsa_public_key_der
 from .models import (
     AuthorizedClient,
     AuthorizedClients,
+    BackupEvent,
+    BackupEvents,
     CalibrationDelayStatus,
+    CellularInfo,
     IPv4Settings,
+    IslandModeResult,
+    ManualBackupEvent,
     NetworkInterfaceStatus,
     NetworkStatus,
+    RadioDevice,
     SiteLimits,
+    SystemInfo,
+    WallConnectorLifetimeStats,
+    WallConnectorVitals,
+    WifiNetwork,
 )
+from .native import NativeApi
+from .powerwall import Powerwall
+from .queries import QueryRole
+from .scan import FoundGateway
 from .transport import WIFI_HOST, SignedTransport, Transport, WifiTransport
 
 try:
@@ -44,29 +66,47 @@ __all__ = [
     "WIFI_HOST",
     "AuthorizedClient",
     "AuthorizedClients",
+    "BackupEvent",
+    "BackupEvents",
     "BatteryInventory",
     "BatteryUnit",
     "CalibrationDelayStatus",
+    "CellularInfo",
+    "FailoverTransport",
+    "FoundGateway",
     "GatewayAuthError",
     "GatewayBusyError",
     "GatewayConnectionError",
     "GatewayRejectedError",
     "IPv4Settings",
+    "IslandModeResult",
     "KeyNotAuthorizedError",
     "KeyPendingVerificationError",
+    "ManualBackupEvent",
     "MessageFaultError",
+    "NativeApi",
     "NetworkInterfaceStatus",
     "NetworkStatus",
+    "NotAvailableError",
+    "NotRoutableError",
     "NotSupportedError",
+    "Powerwall",
+    "QueryError",
+    "QueryRole",
+    "RadioDevice",
     "RsaKey",
     "SignedConnectionRequired",
     "SignedTransport",
     "SiteLimits",
+    "SystemInfo",
     "TedapiClient",
     "TedapiError",
     "Transport",
     "UnexpectedResponseError",
     "UnitRole",
+    "WallConnectorLifetimeStats",
+    "WallConnectorVitals",
+    "WifiNetwork",
     "WifiTransport",
     "__version__",
     "fingerprint",

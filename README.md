@@ -4,10 +4,11 @@ An async Python client for the Tesla Powerwall gateway's local TEDAPI.
 
 - **Async only**, built on [aiohttp](https://docs.aiohttp.org/). You pass in the `ClientSession`, so it fits Home Assistant and other asyncio apps.
 - **Typed** (`py.typed`, checked with `mypy --strict`).
-- **Local**: talks to the gateway on your network. Nothing goes to Tesla's servers.
-- **Errors are exceptions**, never `None`: every one derives from `TedapiError`.
+- **Local**: talks to the gateway on your network. Only the optional `aiopytedapi.cloud` package talks to Tesla's servers.
+- **Failures are exceptions**: every one derives from `TedapiError`. `None` only means the gateway doesn't report that value.
+- **pypowerwall's interface, async**: the `Powerwall` class has pypowerwall's `Powerwall` methods (ported from pypowerwall 0.25.0), so an asyncio app doesn't need pypowerwall.
 
-> **Status: alpha (0.x).** The API may change between minor versions. Pin `aiopytedapi>=0.1,<0.2`.
+> **Status: alpha (0.x).** The API may change between minor versions. Pin `aiopytedapi>=0.3,<0.4`.
 
 ## Connections
 
@@ -16,13 +17,18 @@ An async Python client for the Tesla Powerwall gateway's local TEDAPI.
 | **Signed** | `/tedapi/v1r` on the gateway's home-network address or its Wi-Fi address (192.168.91.1) | An RSA key registered with the gateway | Yes |
 | **Gateway Wi-Fi** | `/tedapi/v1` on 192.168.91.1 | The Wi-Fi password printed on the gateway | No (read-only) |
 
-Registering a key needs Tesla's cloud once (for example `python -m pypowerwall register`). This library doesn't do that step.
+Registering a key needs Tesla's cloud once: see [Tesla cloud](#tesla-cloud).
 
 ## Features
 
 | Feature | Methods | Signed | Gateway Wi-Fi |
 |---|---|---|---|
 | Network status (Wi-Fi, Ethernet, cellular) | `get_network_status()` | ✅ Powerwall 3 | ✅ Powerwall 3 and 2 |
+| Internet check | `get_internet_status()` | ✅ | ✅ |
+| Wi-Fi networks in range | `scan_wifi_networks()` | untested | untested |
+| Cellular modem info | `get_cellular_modem_info()` | firmware dependent | firmware dependent |
+| Firmware update check (never downloads) | `request_update_check()` | untested | untested |
+| Wall Connector readings | `get_wall_connector_vitals()`, `get_wall_connector_lifetime_stats()` | — | untested |
 | Site import/export limits | `get_site_limits()`, `set_import_limit()`, `set_export_limit()` | ✅ read and write | ✅ read |
 | Battery calibration delay | `get_battery_calibration_delay_status()`, `delay_battery_calibration()` | ✅ | — |
 | Registered keys | `get_authorized_clients()`, `add_authorized_client()`, `remove_authorized_client()` | ✅ list, add, remove | ✅ list |
@@ -32,12 +38,65 @@ Registering a key needs Tesla's cloud once (for example `python -m pypowerwall r
 What has been seen on hardware so far:
 
 - **Network status:** Powerwall 3 (firmware 26.34.3) on both connections; Powerwall 2 (26.42.0) on Gateway Wi-Fi only. Over the signed connection a Powerwall 2 answers `MessageFaultError` (`MESSAGEFAULT_ERROR_TIMEOUT`).
+- **Internet check:** answered on a Powerwall 3 (26.34.3) on both connections.
+- **Cellular modem info:** a Powerwall 3 on 26.34.3 answers `NotSupportedError`.
+- **Wi-Fi scan, update check, Wall Connector readings:** built from Tesla's published message schema and not tried on hardware. The Wall Connector requests are routed through the gateway by the Wall Connector's DIN, which is an assumption.
 - **Registered keys:** listing, adding and removing on a Powerwall 3 (26.34.3).
 - **Site limits:** reading on a Powerwall 3 (26.34.3). Writing has not been tried on hardware.
 - **Battery inventory:** built from config.json plus the component readings you pass in (keyed by each Powerwall's DIN); this library doesn't read components itself yet. Tested against recorded payload shapes only.
 - **Calibration delay:** a Powerwall 3 on 26.34.3 answers `NotSupportedError` (the firmware doesn't implement it). The delay command has not been sent to hardware.
 
-## Example
+## The Powerwall class
+
+`Powerwall` is the high-level client: pypowerwall's `Powerwall` methods, awaited, with the same arguments and results.
+
+```python
+import asyncio
+from pathlib import Path
+
+import aiohttp
+
+from aiopytedapi import Powerwall, RsaKey
+
+
+async def main() -> None:
+    key = RsaKey.from_pem(Path("tedapi_rsa_private.pem").read_bytes())
+    async with aiohttp.ClientSession() as session:
+        pw = Powerwall(
+            session,
+            "192.168.1.50",
+            key=key,
+            gw_pwd="WIFI_PASSWORD",  # optional: follower Powerwall 3s over the Wi-Fi
+            wifi_host="192.168.91.1",  # the gateway's own Wi-Fi address
+            wifi_v1r_fallback=True,  # fail over to it when the home network drops
+        )
+        print(await pw.power())  # {"site": ..., "solar": ..., "battery": ..., "load": ...}
+        print(await pw.level(scale=True), await pw.grid_status())
+        print(await pw.poll("/api/meters/aggregates"))
+        await pw.set_reserve(20)
+
+
+asyncio.run(main())
+```
+
+| | Methods |
+|---|---|
+| Classic local API | `poll(path)`: `/api/meters/aggregates`, `/api/status`, `/api/system_status`, `/api/system_status/soe`, `/api/system_status/grid_status`, `/api/operation`, `/api/site_info`, `/api/site_info/site_name`, and pypowerwall's placeholders for the rest |
+| Readings | `power()`, `level()`, `grid_status()`, `vitals()`, `status()`, `system_status()`, `alerts()`, `get_time_remaining()`, `version()`, `din()`, `uptime()`, `get_pw3_vitals()` |
+| Settings | `get_reserve()`, `set_reserve()`, `get_mode()`, `set_mode()`, `set_operation()`, `get_grid_charging()`, `set_grid_charging()`, `get_grid_export()`, `set_grid_export()`, `get_config()`, `write_config()` |
+| Commands (signed) | `schedule_max_backup()`, `cancel_max_backup()`, `get_backup_events()`, `go_off_grid(confirm=True)`, `request_black_start(confirm=True)`, `reconnect_grid()`, `dispatch_battery_power()`, `resume_battery_operation()` |
+| State | `tedapi_mode` (`"v1r"` or `"full"`), `lan_failed` |
+
+- **Connections**: with `key`, the signed connection (`tedapi_mode == "v1r"`), logged in with `password` or the last 5 characters of `gw_pwd`. With only `gw_pwd`, the Gateway Wi-Fi (`"full"`), read-only.
+- **Caching**: answers are reused for `cache_seconds` (default 5), and concurrent reads share one request. Pass `force=True` to read again. After the gateway answers 429 or 503, reads pause for 5 minutes and serve the last answers.
+- **Failover**: with `wifi_v1r_fallback`, 3 failed requests in a row on the home network move the signed connection to `wifi_host`. The home network is retried after 8 minutes, then at doubling intervals up to about 2 hours.
+- **Powerwall 3 sites**: every Powerwall's vitals are read: the leader through the gateway, followers over the Gateway Wi-Fi (which needs `gw_pwd` and `wifi_host` on the signed connection, and backs off after a failure).
+- **Lifetime energy counters**: read from the gateway's classic `/api/meters/aggregates` with the customer login, when the firmware still serves it.
+- **Differences from pypowerwall**: failures raise instead of returning `None`, `go_off_grid()` without `confirm=True` raises `ValueError`, and there is no cloud fallback inside `Powerwall` (use `aiopytedapi.cloud`).
+
+The functions `Powerwall` builds its answers with take the gateway data as arguments and do no I/O: `local_api`, `readings`, `vitals`, `meters` and `config_updates`.
+
+## TedapiClient
 
 ```python
 import asyncio
@@ -75,12 +134,54 @@ For the Gateway Wi-Fi connection:
 client = TedapiClient.wifi(session, "WIFI_PASSWORD")
 ```
 
+## Tesla cloud
+
+`aiopytedapi.cloud` signs in to Tesla, changes energy-site settings through the Owner API, and registers a signed-connection key with your Powerwall. It needs the `cloud` extra (httpx with HTTP/2, which Tesla requires):
+
+```bash
+pip install "aiopytedapi[cloud]"
+```
+
+```python
+from aiopytedapi.cloud import (
+    EnergySiteClient,
+    OwnerApi,
+    build_auth_url,
+    exchange_code,
+    new_client,
+    parse_callback,
+    register_key,
+)
+
+client = new_client()  # reads CA certificates: in Home Assistant, make it in an executor
+login = build_auth_url()
+# The user signs in at login.url and pastes the URL they land on:
+token = await exchange_code(client, parse_callback(pasted_url, login.state), login.code_verifier)
+api = OwnerApi(client, token, on_token_update=save_token)
+site = EnergySiteClient(api)
+await site.set_storm_watch(True)
+state = await register_key(api, (await site.connect()).site_id, key)
+```
+
+Unless Tesla verifies the key at once (`register_key` returns 3), approve it within about 10 minutes: switch a Powerwall 3's On/Off switch off and back on. `wait_for_key_state()` asks Tesla until the key is verified, times out or is removed. `aiopytedapi.cloud.token_file` reads and writes pypowerwall's `.pypowerwall.auth` and `.pypowerwall.site` files.
+
+## Finding the gateway
+
+```python
+from aiopytedapi.scan import scan
+
+for gateway in await scan(session, "192.168.1.0/24"):
+    print(gateway.ip, gateway.din, gateway.firmware)
+```
+
 ## Safety
 
 Some commands change how your Powerwall and your site behave.
 
 - **Site limits:** an installer may have set the import or export limit to meet your grid connection agreement (for example a network export limit). Don't raise or remove one unless you're allowed to.
 - **Calibration delay:** the gateway allows a limited number of delays, and each may use one.
+- **Off-grid** (`go_off_grid()`) opens the grid contactor: the home runs on battery and solar alone, and loses power if the battery runs out before `reconnect_grid()`. Check the grid status after each. `request_black_start()` asks the gateway to start that transition now, for a gateway that accepts `go_off_grid()` and stays on the grid; it has not been tested on hardware.
+- **Battery dispatch** (`dispatch_battery_power()`) overrides the backup reserve and export settings while it runs and may affect your warranty. Use short durations.
 - **Removing a key** stops that client sending commands. Removing the key you sign with is refused unless you pass `allow_current_key=True`.
 
 Every command that changes something logs a WARNING. You use these commands at your own risk; check your warranty and your grid connection agreement first.
@@ -91,14 +192,14 @@ Models keep values that identify a home or a person (Wi-Fi SSID, MAC and IP addr
 
 ## Credits
 
-The wire schema and the request formats come from [pypowerwall](https://github.com/jasonacox/pypowerwall) (MIT), which in turn credits Matthew1471's Tesla-API, Nexarian's TEDAPI work and [Teslemetry/tesla-protocol](https://github.com/Teslemetry/tesla-protocol). See [NOTICE](NOTICE).
+The wire schema, the request formats, the classic API mapping, the failover and the `Powerwall` interface come from [pypowerwall](https://github.com/jasonacox/pypowerwall) (MIT, Jason A. Cox), which in turn credits Matthew1471's Tesla-API, Nexarian's TEDAPI work and [Teslemetry/tesla-protocol](https://github.com/Teslemetry/tesla-protocol). The Owner API handling in `aiopytedapi.cloud` follows [TeslaPy](https://github.com/tdorssers/TeslaPy) (MIT, Tim Dorssers) as pypowerwall vendors it. See [NOTICE](NOTICE).
 
 This project is not affiliated with or endorsed by Tesla.
 
 ## Development
 
 ```bash
-pip install -e . pytest pytest-asyncio pytest-cov mypy ruff types-protobuf
+pip install -e ".[cloud]" pytest pytest-asyncio pytest-cov mypy ruff types-protobuf
 ruff check . && mypy && pytest --cov
 ```
 
