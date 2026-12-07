@@ -90,6 +90,7 @@ asyncio.run(main())
 - **Connections**: with `key`, the signed connection (`tedapi_mode == "v1r"`), logged in with `password` or the last 5 characters of `gw_pwd`. With only `gw_pwd`, the Gateway Wi-Fi (`"full"`), read-only.
 - **Caching**: answers are reused for `cache_seconds` (default 5), and concurrent reads share one request. Pass `force=True` to read again. After the gateway answers 429 or 503, reads pause for 5 minutes and serve the last answers.
 - **Failover**: with `wifi_v1r_fallback`, 3 failed requests in a row on the home network move the signed connection to `wifi_host`. The home network is retried after 8 minutes, then at doubling intervals up to about 2 hours.
+- **Commands first**: the signed connection sends requests to the gateway one at a time, and a waiting command takes the next turn ahead of queued reads. The request already with the gateway is not interrupted.
 - **Powerwall 3 sites**: every Powerwall's vitals are read: the leader through the gateway, followers over the Gateway Wi-Fi (which needs `gw_pwd` and `wifi_host` on the signed connection, and backs off after a failure).
 - **Lifetime energy counters**: read from the gateway's classic `/api/meters/aggregates` with the customer login, when the firmware still serves it.
 - **Differences from pypowerwall**: failures raise instead of returning `None`, `go_off_grid()` without `confirm=True` raises `ValueError`, and there is no cloud fallback inside `Powerwall` (use `aiopytedapi.cloud`).
@@ -163,7 +164,7 @@ await site.set_storm_watch(True)
 state = await register_key(api, (await site.connect()).site_id, key)
 ```
 
-Unless Tesla verifies the key at once (`register_key` returns 3), approve it within about 10 minutes: switch a Powerwall 3's On/Off switch off and back on. `wait_for_key_state()` asks Tesla until the key is verified, times out or is removed. `aiopytedapi.cloud.token_file` reads and writes pypowerwall's `.pypowerwall.auth` and `.pypowerwall.site` files.
+Unless Tesla verifies the key at once (`register_key` returns 3), approve it within about 10 minutes: switch a Powerwall 3's On/Off switch off and back on. `wait_for_key_state()` asks Tesla until the key is verified, times out or is removed. `aiopytedapi.cloud.token_file` reads and writes pypowerwall's `.pypowerwall.auth` and `.pypowerwall.site` files. Its functions have `*_async` twins (`load_token_async()`, `save_token_async()`, `remove_token_async()`, `read_site_file_async()`, `write_site_file_async()`) that do the file work in a worker thread. `on_token_update` is called on the event loop, so don't write a file in it directly: start a task that awaits `save_token_async()`.
 
 ## Finding the gateway
 
