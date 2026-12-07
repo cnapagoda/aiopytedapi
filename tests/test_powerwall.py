@@ -476,8 +476,24 @@ async def test_native_failure_backs_off_with_the_last_answer(mock_http: FakeSess
     assert await pw.get_native_meters_aggregates() == good  # backing off: not asked
     assert len(native.requests) == 2
     native.answers["/api/meters/aggregates"] = {"site": {}}  # incomplete
+    assert await pw.get_native_meters_aggregates(force=True) == good  # force doesn't end the wait
+    assert len(native.requests) == 2
+    pw._native_retry.clear()
     assert await pw.get_native_meters_aggregates(force=True) == good
     assert len(native.requests) == 3
+
+
+async def test_a_forced_read_asks_the_gateway_once_for_each_answer(pw2: Powerwall) -> None:
+    client = pw2.client
+    await pw2.power(force=True)
+    first = dict(client.calls)  # type: ignore[attr-defined]
+    assert first and set(first.values()) == {1}
+    await pw2.level()  # served from the forced read
+    assert dict(client.calls) == first  # type: ignore[attr-defined]
+    await pw2.power(force=True)  # a new forced call reads again
+    assert set(dict(client.calls).values()) == {2}  # type: ignore[attr-defined]
+    await pw2.power(True)
+    assert set(dict(client.calls).values()) == {3}  # type: ignore[attr-defined]
 
 
 async def test_native_unavailable(mock_http: FakeSession) -> None:

@@ -39,9 +39,12 @@ follower and classic API logic of ``TEDAPI``
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
+import inspect
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union, cast
 
 import aiohttp
 
@@ -96,6 +99,33 @@ def _valid_native_status(data: Dict[str, Any]) -> bool:
 
 def _valid_native_aggregates(data: Dict[str, Any]) -> bool:
     return all(isinstance(data.get(section), dict) for section in ("site", "battery", "load", "solar"))
+
+
+# When a ``force=True`` call began: every answer it needs is fetched once,
+# however many of the readings it builds on ask for it.
+_FORCED_SINCE: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "aiopytedapi_forced_since", default=None
+)
+
+_Method = TypeVar("_Method", bound=Callable[..., Awaitable[Any]])
+
+
+def _one_fetch_per_call(method: _Method) -> _Method:
+    """Mark where a ``force=True`` call begins (see ``Powerwall._cached``)."""
+    position = list(inspect.signature(method).parameters).index("force") - 1
+
+    @functools.wraps(method)
+    async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        forced = kwargs.get("force", args[position] if len(args) > position else False)
+        if not forced or _FORCED_SINCE.get() is not None:
+            return await method(self, *args, **kwargs)
+        token = _FORCED_SINCE.set(time.monotonic())
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            _FORCED_SINCE.reset(token)
+
+    return cast(_Method, wrapper)
 
 
 class Powerwall:
@@ -180,12 +210,22 @@ class Powerwall:
             return entry
         return None
 
+    def _fetched_in_this_call(self, key: str) -> Optional[Tuple[float, Any]]:
+        """The answer the running ``force=True`` call already fetched."""
+        since = _FORCED_SINCE.get()
+        entry = self._cache.get(key)
+        if since is not None and entry is not None and entry[0] >= since:
+            return entry
+        return None
+
     async def _cached(self, key: str, fetch: Callable[[], Awaitable[T]], force: bool = False) -> T:
         """``fetch()``'s answer, reused for ``cache_seconds``. Concurrent
         reads of one key share one request. While the gateway asks to slow
         down, the last answer is served (or GatewayBusyError raised)."""
         if not force and (entry := self._fresh(key)) is not None:
             return entry[1]  # type: ignore[no-any-return]
+        if force and (current := self._fetched_in_this_call(key)) is not None:
+            return current[1]  # type: ignore[no-any-return]
         if self._cooldown_until > time.monotonic():
             if key in self._cache:
                 return self._cache[key][1]  # type: ignore[no-any-return]
@@ -193,6 +233,8 @@ class Powerwall:
         async with self._locks.setdefault(key, asyncio.Lock()):
             if not force and (entry := self._fresh(key)) is not None:
                 return entry[1]  # type: ignore[no-any-return]
+            if force and (current := self._fetched_in_this_call(key)) is not None:
+                return current[1]  # type: ignore[no-any-return]
             try:
                 value = await fetch()
             except GatewayBusyError:
@@ -203,20 +245,24 @@ class Powerwall:
 
     # ── Gateway data ────────────────────────────────────────────────
 
+    @_one_fetch_per_call
     async def get_config(self, force: bool = False) -> Dict[str, Any]:
         """config.json. It holds the site's settings and identifiers: don't
         log or publish it."""
         return await self._cached("config", self.client.get_config, force)
 
+    @_one_fetch_per_call
     async def get_status(self, force: bool = False) -> Dict[str, Any]:
         """The gateway status (the DeviceController basic query)."""
         return await self._cached("status", self.client.get_status, force)
 
+    @_one_fetch_per_call
     async def get_device_controller(self, force: bool = False) -> Dict[str, Any]:
         """The status plus components and remote meters (the DeviceController
         full query)."""
         return await self._cached("device_controller", self.client.get_device_controller, force)
 
+    @_one_fetch_per_call
     async def get_firmware(self, force: bool = False) -> Optional[Dict[str, Any]]:
         """The firmware details in pypowerwall's
         ``get_firmware_version(details=True)`` shape, or None when the gateway
@@ -233,6 +279,7 @@ class Powerwall:
 
         return await self._cached("firmware", fetch, force)
 
+    @_one_fetch_per_call
     async def is_powerwall3(self, force: bool = False) -> bool:
         """Whether config.json lists a Powerwall 3."""
         blocks = (await self.get_config(force)).get("battery_blocks") or []
@@ -254,6 +301,7 @@ class Powerwall:
         self._follower_failures = 0
         return answer
 
+    @_one_fetch_per_call
     async def get_pw3_vitals(self, force: bool = False) -> Optional[Dict[str, Dict[str, Any]]]:
         """The Powerwall 3 vitals blocks of every Powerwall 3 the gateway
         reaches (see :func:`~aiopytedapi.vitals.build_pw3_vitals`), or None
@@ -297,10 +345,12 @@ class Powerwall:
         failure, the last good answer for :data:`NATIVE_RETRY` seconds."""
         if self._native is None:
             return None
-        if not force and (entry := self._fresh(key)) is not None:
+        entry = self._fetched_in_this_call(key) if force else self._fresh(key)
+        if entry is not None:
             return entry[1]  # type: ignore[no-any-return]
         last = self._cache.get(key, (0.0, None))[1]
-        if not force and self._native_retry.get(key, 0.0) > time.monotonic():
+        if self._native_retry.get(key, 0.0) > time.monotonic():
+            # force asks for fresh data, not for an endpoint that just failed
             return last  # type: ignore[no-any-return]
         async with self._locks.setdefault(key, asyncio.Lock()):
             if not force and (entry := self._fresh(key)) is not None:
@@ -317,11 +367,13 @@ class Powerwall:
             self._native_retry[key] = time.monotonic() + NATIVE_RETRY
             return last  # type: ignore[no-any-return]
 
+    @_one_fetch_per_call
     async def get_native_status(self, force: bool = False) -> Optional[Dict[str, Any]]:
         """The gateway's own ``/api/status`` (customer login), when it has
         ``start_time`` and ``up_time_seconds``; else None."""
         return await self._native_get("native_status", "/api/status", _valid_native_status, force)
 
+    @_one_fetch_per_call
     async def get_native_meters_aggregates(self, force: bool = False) -> Optional[Dict[str, Any]]:
         """The gateway's own ``/api/meters/aggregates`` (customer login), with
         the lifetime energy counters; else None."""
@@ -331,6 +383,7 @@ class Powerwall:
 
     # ── The classic /api answers ────────────────────────────────────
 
+    @_one_fetch_per_call
     async def vitals(self, force: bool = False) -> Optional[Dict[str, Any]]:
         """The device vitals (pypowerwall's ``vitals()``)."""
         device_controller = await self.get_device_controller(force)
@@ -387,6 +440,7 @@ class Powerwall:
 
         return answer
 
+    @_one_fetch_per_call
     async def poll(self, api: str = "/api/site_info/site_name", force: bool = False) -> Any:
         """The answer the gateway's classic ``api`` path would give, built from
         TEDAPI data as pypowerwall's TEDAPI mode builds it. Paths TEDAPI has no
@@ -411,6 +465,7 @@ class Powerwall:
 
     # ── Readings ────────────────────────────────────────────────────
 
+    @_one_fetch_per_call
     async def status(self, param: Optional[str] = None, force: bool = False) -> Any:
         """``/api/status``, or its ``param`` value (None when absent)."""
         payload = await self._api_status(force)
@@ -418,46 +473,56 @@ class Powerwall:
             return payload
         return payload.get(param)
 
+    @_one_fetch_per_call
     async def din(self, force: bool = False) -> Optional[str]:
         """The gateway's DIN, from config.json (pypowerwall's ``din()``)."""
         return await self.status("din", force)  # type: ignore[no-any-return]
 
+    @_one_fetch_per_call
     async def version(self, int_value: bool = False, force: bool = False) -> Union[int, str, None]:
         """The firmware version, as text or (``int_value``) a number."""
         return readings.version(await self._api_status(force), int_value)
 
+    @_one_fetch_per_call
     async def uptime(self, force: bool = False) -> Any:
         """The gateway's uptime (``up_time_seconds``)."""
         return readings.uptime(await self._api_status(force))
 
+    @_one_fetch_per_call
     async def level(self, scale: bool = False, force: bool = False) -> Optional[float]:
         """The battery level in %; on the Tesla app's scale with ``scale``."""
         return readings.battery_level(await self.get_status(force), scale)
 
+    @_one_fetch_per_call
     async def power(self, force: bool = False) -> Dict[str, Any]:
         """``{"site", "solar", "battery", "load"}`` power in W."""
         return readings.power(await self._meters_aggregates(force))
 
+    @_one_fetch_per_call
     async def grid_status(self, output_type: str = "string", force: bool = False) -> Optional[Union[str, int]]:
         """The grid status: ``"UP"``, ``"DOWN"`` or ``"SYNCING"`` (or see
         :func:`aiopytedapi.readings.grid_status` for ``output_type``)."""
         return readings.grid_status(await self.get_status(force), output_type)
 
+    @_one_fetch_per_call
     async def system_status(self, force: bool = False) -> Optional[Dict[str, Any]]:
         """``/api/system_status``."""
         return await self._api_system_status(force)
 
+    @_one_fetch_per_call
     async def alerts(self, alertsonly: bool = True, force: bool = False) -> List[Union[str, Dict[str, str]]]:
         """The active alerts, from the vitals and the grid status."""
         vitals = await self.vitals(force)
         return readings.alerts(vitals, await self.get_status(force), solar_powerwall={}, alertsonly=alertsonly)
 
+    @_one_fetch_per_call
     async def get_time_remaining(self, force: bool = False) -> Optional[float]:
         """Backup time left in hours at the current home load."""
         return readings.time_remaining(await self.get_status(force))
 
     # ── The site at a glance ────────────────────────────────────────
 
+    @_one_fetch_per_call
     async def snapshot(self, alerts: bool = True, force: bool = False) -> SiteSnapshot:
         """One typed reading of the site: power flows, battery charge, grid
         state, settings, alerts and firmware version (see
@@ -476,6 +541,7 @@ class Powerwall:
             native_aggregates=await self.get_native_meters_aggregates(force),
         )
 
+    @_one_fetch_per_call
     async def capabilities(self, force: bool = False) -> Capabilities:
         """What this connection to this site can do (see
         :class:`~aiopytedapi.Capabilities`). Nothing is sent to the gateway
@@ -521,18 +587,22 @@ class Powerwall:
 
     # ── Settings ────────────────────────────────────────────────────
 
+    @_one_fetch_per_call
     async def get_reserve(self, scale: bool = True, force: bool = False) -> Optional[float]:
         """The backup reserve in % (the Tesla app's scale by default)."""
         return readings.get_reserve(await self.get_config(force), scale)
 
+    @_one_fetch_per_call
     async def get_mode(self, force: bool = False) -> Optional[str]:
         """The operation mode (``self_consumption``, ``autonomous``, ``backup``)."""
         return readings.get_mode(await self.get_config(force))
 
+    @_one_fetch_per_call
     async def get_grid_charging(self, force: bool = False) -> Optional[bool]:
         """Whether the battery may charge from the grid."""
         return readings.get_grid_charging(await self.get_config(force))
 
+    @_one_fetch_per_call
     async def get_grid_export(self, force: bool = False) -> Optional[str]:
         """The grid export rule (``battery_ok``, ``pv_only``, ``never``)."""
         return readings.get_grid_export(await self.get_config(force))

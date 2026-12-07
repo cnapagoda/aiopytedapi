@@ -185,7 +185,7 @@ async def test_site_limits_read() -> None:
 async def test_set_export_limit_writes_with_hash(caplog: pytest.LogCaptureFixture) -> None:
     config = {"site_info": {"max_site_meter_power_ac": 1000000000, "other": 1}, "vin": "X"}
     transport = FakeTransport(config_answer(config, b"H"), update_ack())
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         limits = await TedapiClient(transport).set_export_limit(5)
     assert limits.export_limit_kw == 5 and limits.import_limit_kw is None
     write = transport.sent[1]
@@ -199,6 +199,8 @@ async def test_set_export_limit_writes_with_hash(caplog: pytest.LogCaptureFixtur
         "vin": "X",
     }
     assert "export limit to 5 kW" in caplog.text
+    # routine commands are information, not warnings
+    assert {record.levelno for record in caplog.records if record.name.startswith("aiopytedapi")} == {logging.INFO}
 
 
 async def test_set_import_limit_none_and_missing_site_info() -> None:
@@ -278,7 +280,7 @@ async def test_delay_calibration_pinned_bytes(caplog: pytest.LogCaptureFixture) 
     answer = pb.MessageEnvelope()
     answer.ParseFromString(bytes.fromhex("2a03e20400"))  # delay_battery_calibration_response
     transport = FakeTransport(answer)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         await TedapiClient(transport).delay_battery_calibration(24)
     assert transport.sent[0].SerializeToString().hex() == COMMAND_PREFIX + "2a05da04020818"
     assert "24 h" in caplog.text

@@ -228,7 +228,7 @@ Some commands change how your Powerwall and your site behave.
 - **Battery dispatch** (`dispatch_battery_power()`) overrides the backup reserve and export settings while it runs and may affect your warranty. Use short durations.
 - **Removing a key** stops that client sending commands. Removing the key you sign with is refused unless you pass `allow_current_key=True`.
 
-Every command that changes something logs a WARNING. You use these commands at your own risk; check your warranty and your grid connection agreement first.
+Every command that changes something is logged: routine ones (settings, site limits, dispatch, max backup, calibration delay) at INFO; going off-grid, reconnecting, a black start and key changes at WARNING. You use these commands at your own risk; check your warranty and your grid connection agreement first.
 
 ## Privacy
 
