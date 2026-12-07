@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-08)
 
 Everything the Powerwall TEDAPI integration used pypowerwall for, ported to asyncio from pypowerwall 0.25.0, so an asyncio app no longer needs pypowerwall.
 
