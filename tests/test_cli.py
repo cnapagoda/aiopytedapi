@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Optional
 
@@ -53,8 +54,15 @@ def stub(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(cli.ENV_PASSWORD, raising=False)
 
 
+def main(argv: List[str]) -> int:
+    """cli.main() in a thread of its own: asyncio.run() there leaves this
+    thread's event loop, which pytest-asyncio manages, alone."""
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(cli.main, argv).result()
+
+
 def run(capsys: pytest.CaptureFixture[str], *argv: str) -> Any:
-    assert cli.main(list(argv)) == 0
+    assert main(list(argv)) == 0
     return json.loads(capsys.readouterr().out)
 
 
@@ -108,14 +116,14 @@ def test_scan(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatc
 
 def test_errors_exit_with_1(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     StubPowerwall.error = GatewayConnectionError("no answer from the gateway")
-    assert cli.main(["snapshot"]) == 1
+    assert main(["snapshot"]) == 1
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err == "aiopytedapi: no answer from the gateway\n"
-    assert cli.main(["--key", str(tmp_path / "missing.pem"), "snapshot"]) == 1
+    assert main(["--key", str(tmp_path / "missing.pem"), "snapshot"]) == 1
     assert "missing.pem" in capsys.readouterr().err
     bad = tmp_path / "bad.pem"
     bad.write_text("not a key")
-    assert cli.main(["--key", str(bad), "snapshot"]) == 1
+    assert main(["--key", str(bad), "snapshot"]) == 1
     assert capsys.readouterr().err.startswith("aiopytedapi: ")
 
 
@@ -123,16 +131,16 @@ def test_real_powerwall_without_credentials_is_an_error(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cli, "Powerwall", Powerwall)
-    assert cli.main(["capabilities"]) == 1
+    assert main(["capabilities"]) == 1
     assert "gateway Wi-Fi password" in capsys.readouterr().err
 
 
 def test_usage(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as no_command:
-        cli.main([])
+        main([])
     assert no_command.value.code == 2
     with pytest.raises(SystemExit) as version:
-        cli.main(["--version"])
+        main(["--version"])
     assert version.value.code == 0
     assert capsys.readouterr().out.strip() == f"aiopytedapi {__version__}"
 

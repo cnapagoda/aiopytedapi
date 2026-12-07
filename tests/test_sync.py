@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 from aiopytedapi import NativeApi, Powerwall, RsaKey, TedapiClient
 from aiopytedapi._sync import LazyLock
@@ -27,5 +28,10 @@ def test_objects_built_before_the_loop_work_in_any_loop(mock_http: FakeSession, 
         assert first == second
         return first
 
-    assert asyncio.run(use()) == asyncio.run(use()) == DIN
+    def two_loops() -> bool:
+        return asyncio.run(use()) == asyncio.run(use()) == DIN
+
+    # In a thread of its own, so this thread's event loop is left alone.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        assert executor.submit(two_loops).result()
     assert not lock.locked()
