@@ -4,6 +4,7 @@
 
 - **Fewer gateway requests on a forced read**: one `force=True` call on `Powerwall` now fetches each answer it needs once. `power(force=True)` asked for the configuration three times; on a Powerwall 3 a forced power read is 3 requests instead of 5.
 - **Classic API after a failure**: `force=True` no longer asks again for a classic API endpoint that just failed; the last good answer is served for the 5 minute wait, as without `force`.
+- **Key waiting for confirmation**: a valid signed answer that happens to hold the words "authorization not verified" (in a Wi-Fi name or a key's description) is no longer read as a key waiting for confirmation. Only the gateway's plain-text message counts.
 - **Log levels**: routine commands (settings writes, site limits, battery dispatch and resume, max backup, calibration delay) log at INFO instead of WARNING. Going off-grid, reconnecting, a black start, adding or removing a key, and an unexpected answer still log a WARNING.
 
 ## 0.3.0 (2026-12-08)

@@ -131,6 +131,27 @@ async def test_pending_verification(session, mock_http, key: RsaKey) -> None:  #
         await SignedTransport(mock_http, HOST, key).send(request_envelope(), DIN)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        routable(b"\xff\xff v1r: client Authorization Not Verified"),  # not a message, and it says so
+        routable() + b"\x7a\x1aauthorization not verified",  # said beside an empty payload
+    ],
+)
+async def test_pending_verification_in_other_places(session, mock_http, key: RsaKey, body: bytes) -> None:  # type: ignore[no-untyped-def]
+    mock_http.post(V1R, body=body)
+    with pytest.raises(KeyPendingVerificationError):
+        await SignedTransport(mock_http, HOST, key).send(request_envelope(), DIN)
+
+
+async def test_the_words_inside_a_real_answer_mean_nothing(session, mock_http, key: RsaKey) -> None:  # type: ignore[no-untyped-def]
+    answer = pb.MessageEnvelope()
+    answer.authorization.list_authorized_clients_response.clients.add().description = "Authorization not verified yet"
+    mock_http.post(V1R, body=routable(answer.SerializeToString()))
+    got = await SignedTransport(mock_http, HOST, key).send(request_envelope(), DIN)
+    assert got == answer
+
+
 async def test_empty_answer(session, mock_http, key: RsaKey) -> None:  # type: ignore[no-untyped-def]
     mock_http.post(V1R, body=routable())
     with pytest.raises(KeyNotAuthorizedError, match="no data"):
