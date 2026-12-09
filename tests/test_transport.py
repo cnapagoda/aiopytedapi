@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from aiopytedapi import (
+    CustomerLoginRequiredError,
     GatewayAuthError,
     GatewayBusyError,
     GatewayConnectionError,
@@ -175,6 +176,23 @@ async def test_http_status(session, mock_http, key: RsaKey, status: int, error: 
         await SignedTransport(mock_http, HOST, key).send(request_envelope(), DIN)
 
 
+async def test_refused_without_the_customer_login(session, mock_http, key: RsaKey) -> None:  # type: ignore[no-untyped-def]
+    # No password: nothing logs in, and the error says the gateway wants it.
+    mock_http.post(V1R, status=403)
+    with pytest.raises(CustomerLoginRequiredError, match="without the customer login"):
+        await SignedTransport(mock_http, HOST, key).send(request_envelope(), DIN)
+    assert len(mock_http.requests) == 1
+
+
+async def test_refused_after_a_login_is_not_a_missing_login(session, mock_http, key: RsaKey) -> None:  # type: ignore[no-untyped-def]
+    mock_http.post(V1R, status=403)
+    mock_http.post(LOGIN, payload={"token": "T1"})
+    mock_http.post(V1R, status=403)
+    with pytest.raises(GatewayAuthError) as raised:
+        await SignedTransport(mock_http, HOST, key, password="ABCDE").send(request_envelope(), DIN)
+    assert not isinstance(raised.value, CustomerLoginRequiredError)
+
+
 async def test_relogin_and_resign(session, mock_http, key: RsaKey) -> None:  # type: ignore[no-untyped-def]
     mock_http.post(V1R, status=401)
     mock_http.post(LOGIN, payload={"token": "T1"}, cookies={"AuthCookie": "C1"})
@@ -223,8 +241,23 @@ async def test_din_relogin_on_expired_token(session, mock_http, key: RsaKey) -> 
 
 async def test_din_without_password(session, mock_http, key: RsaKey) -> None:  # type: ignore[no-untyped-def]
     mock_http.get(DIN_URL, status=403)
-    with pytest.raises(GatewayAuthError):
-        await SignedTransport(mock_http, HOST, key).get_din()
+    transport = SignedTransport(mock_http, HOST, key)
+    assert not transport.customer_login
+    with pytest.raises(CustomerLoginRequiredError, match="without the customer login"):
+        await transport.get_din()
+    assert issubclass(CustomerLoginRequiredError, GatewayAuthError)
+
+
+async def test_din_refused_after_a_login(session, mock_http, key: RsaKey) -> None:  # type: ignore[no-untyped-def]
+    mock_http.post(LOGIN, payload={"token": "T1"})
+    mock_http.get(DIN_URL, status=403)
+    mock_http.post(LOGIN, payload={"token": "T2"})
+    mock_http.get(DIN_URL, status=403)
+    transport = SignedTransport(mock_http, HOST, key, password="ABCDE")
+    assert transport.customer_login
+    with pytest.raises(GatewayAuthError) as raised:
+        await transport.get_din()
+    assert not isinstance(raised.value, CustomerLoginRequiredError)
 
 
 @pytest.mark.parametrize(

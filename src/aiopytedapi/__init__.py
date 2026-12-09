@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from .client import NOT_IMPLEMENTED, TedapiClient
 from .exceptions import (
+    CustomerLoginRequiredError,
     GatewayAuthError,
     GatewayBusyError,
     GatewayConnectionError,
@@ -74,6 +75,7 @@ __all__ = [
     "CalibrationDelayStatus",
     "Capabilities",
     "CellularInfo",
+    "CustomerLoginRequiredError",
     "EnergyCounters",
     "FailoverTransport",
     "Feature",

@@ -26,6 +26,12 @@ class GatewayAuthError(TedapiError):
     """The gateway refused the password (HTTP 401 or 403 after a login)."""
 
 
+class CustomerLoginRequiredError(GatewayAuthError):
+    """The gateway refused a request (HTTP 401 or 403) on a signed connection
+    that was set up without the customer login: this gateway wants the
+    customer login as well as the key. Connect with the customer password."""
+
+
 class KeyNotAuthorizedError(TedapiError):
     """The gateway does not accept the signing key: it is not registered, was
     removed, or does not match the registered key.

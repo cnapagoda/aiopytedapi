@@ -37,6 +37,7 @@ class FakeSigned:
         self.host = name
         self.public_key_der = key
         self.fail: Optional[BaseException] = None
+        self.customer_login = True
         self.sent: list[pb.MessageEnvelope] = []
         self.din_calls = 0
 
@@ -237,3 +238,29 @@ async def test_late_failure_after_trip_is_ignored(clock: Clock) -> None:
     # A request that was already on its way over the LAN fails late.
     transport._record(False)
     assert transport._retry_at == retry_at and transport._failures == 3
+
+
+async def test_recovery_without_the_customer_login(clock: Clock, caplog: pytest.LogCaptureFixture) -> None:
+    # The DIN endpoint needs the login: the retry is a signed read instead.
+    lan, wifi = FakeSigned("lan"), FakeSigned("wifi")
+    lan.customer_login = wifi.customer_login = False
+    transport = FailoverTransport(lan, wifi, din=DIN)  # type: ignore[arg-type]
+    lan.fail = DOWN
+    for _ in range(3):
+        with pytest.raises(GatewayConnectionError):
+            await transport.send(read(), DIN)
+    assert transport.lan_failed
+    # The retry fails: still on the Wi-Fi, the wait doubles.
+    clock.now += backoff(3) + 1
+    await transport.send(read(), DIN)
+    assert transport.lan_failed and len(wifi.sent) == 1
+    # The LAN is back: one signed config read, then the request itself.
+    lan.fail = None
+    clock.now += backoff(4) + 1
+    await transport.send(read(), DIN)
+    assert not transport.lan_failed
+    assert (lan.din_calls, wifi.din_calls) == (0, 0)
+    probe, request = lan.sent
+    assert probe.filestore.readFileRequest.name == "config.json" and probe.recipient.din == DIN
+    assert request.graphql.query_request.format == 2
+    assert "answers again" in caplog.text

@@ -37,6 +37,7 @@ from google.protobuf.message import DecodeError
 
 from ._proto import tedapi_pb2 as pb
 from .exceptions import (
+    CustomerLoginRequiredError,
     GatewayAuthError,
     GatewayBusyError,
     GatewayConnectionError,
@@ -232,8 +233,9 @@ class SignedTransport(Transport):
     """The signed connection: RSA-signed requests to ``/tedapi/v1r``.
 
     ``password`` is the customer login password, used to log in for the DIN
-    and when the gateway asks for a fresh session (HTTP 401/403). Pass
-    ``din`` to skip the DIN lookup.
+    and when the gateway asks for a fresh session (HTTP 401/403). Without
+    it nothing logs in: the caller supplies the DIN, and a gateway that
+    answers 401/403 raises :class:`CustomerLoginRequiredError`.
     """
 
     signed = True
@@ -255,6 +257,16 @@ class SignedTransport(Transport):
     @property
     def public_key_der(self) -> bytes:
         return self.key.public_key_der
+
+    @property
+    def customer_login(self) -> bool:
+        """True when this connection logs in with the customer password."""
+        return bool(self._password)
+
+    def _denied(self, what: str) -> GatewayAuthError:
+        if self._password:
+            return GatewayAuthError(f"the gateway refused {what}")
+        return CustomerLoginRequiredError(f"the gateway refused {what} without the customer login")
 
     async def _login(self) -> None:
         """Customer login (``/api/login/Basic``) for a session token."""
@@ -294,7 +306,7 @@ class SignedTransport(Transport):
                 await self._login()
                 status, body = await self._request("GET", "/tedapi/din", headers=self._auth_headers())
         if status in _DENIED:
-            raise GatewayAuthError("the gateway refused the DIN request")
+            raise self._denied("the DIN request")
         if status != 200:
             raise UnexpectedResponseError(f"DIN request failed (HTTP {status})")
         try:
@@ -345,7 +357,7 @@ class SignedTransport(Transport):
                 await self._login()
                 status, body = await self._post(envelope_bytes, din)
         if status in _DENIED:
-            raise GatewayAuthError(f"the gateway refused the signed request (HTTP {status})")
+            raise self._denied(f"the signed request (HTTP {status})")
         if status != 200:
             raise UnexpectedResponseError(f"signed request failed (HTTP {status})")
         return self._parse(body)
