@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2 (2026-12-09)
+
+- **Signed connection without the customer login** on `Powerwall`: `Powerwall(session, host, key=key, din="...", customer_login=False)`. Nothing logs in, on the home network or on the Wi-Fi failover address, and the last 5 characters of `gw_pwd` are not used as the customer password: `gw_pwd` then only reads follower Powerwall 3s over the Gateway Wi-Fi. Reads, settings and commands work as with the login. Tested on a Powerwall 3 (firmware 26.34.3) on both addresses: reads and settings writes.
+- **Without the login the classic API is off**: `get_native_status()` and `get_native_meters_aggregates()` return None without a request, and `energy_exported` / `energy_imported` in `/api/meters/aggregates` are None (not known) instead of 0. `connect()` returns the given DIN without a request.
+- **`CustomerLoginRequiredError`** (a `GatewayAuthError`): raised when the gateway answers 401/403 to a signed connection that has no customer login, on `Powerwall` and on `TedapiClient.signed()` without a password. `GatewayAuthError` itself still means the gateway refused the password.
+- **Failover without the login**: the retry of the home network is a signed read, as the gateway's DIN request needs the login. `FailoverTransport` takes `din=`.
+- `Powerwall(..., din="...")` also works with the login: requests then don't look the DIN up first (`connect()` still asks the gateway for it).
+
 ## 0.3.1 (2026-12-08)
 
 - **Fewer gateway requests on a forced read**: one `force=True` call on `Powerwall` now fetches each answer it needs once. `power(force=True)` asked for the configuration three times; on a Powerwall 3 a forced power read is 3 requests instead of 5.

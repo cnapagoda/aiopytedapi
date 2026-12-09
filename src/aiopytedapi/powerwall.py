@@ -13,7 +13,8 @@ Two connections, as pypowerwall's ``tedapi_mode``:
 
 ``"v1r"``
     The signed connection (``key``), with the customer password
-    (``password``, or the last 5 characters of ``gw_pwd``). It reads and
+    (``password``, or the last 5 characters of ``gw_pwd``), or with
+    ``din`` and ``customer_login=False`` without any login. It reads and
     changes settings. With ``gw_pwd`` and ``wifi_host``, follower Powerwall 3s
     are read over the Gateway Wi-Fi; with ``wifi_v1r_fallback`` too, the
     signed connection fails over to ``wifi_host`` when the home network
@@ -134,7 +135,16 @@ class Powerwall:
 
     ``session`` is an :class:`aiohttp.ClientSession` the caller owns.
     ``cache_seconds`` is how long a gateway answer is reused (pypowerwall's
-    ``pwcacheexpire``)."""
+    ``pwcacheexpire``).
+
+    ``customer_login=False`` never logs in as the customer, on the home
+    network or on the Wi-Fi failover address. With ``key`` it needs ``din``
+    (the gateway's DIN). ``gw_pwd`` then only reads follower Powerwall 3s
+    over the Gateway Wi-Fi. The classic API is off:
+    :meth:`get_native_status` and :meth:`get_native_meters_aggregates`
+    return None, and ``energy_exported`` / ``energy_imported`` in
+    ``/api/meters/aggregates`` are None. A gateway that wants the login
+    raises :class:`~aiopytedapi.CustomerLoginRequiredError`."""
 
     def __init__(
         self,
@@ -146,34 +156,50 @@ class Powerwall:
         password: str = "",
         wifi_host: str = "",
         wifi_v1r_fallback: bool = False,
+        din: str = "",
+        customer_login: bool = True,
         cache_seconds: float = 5.0,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
         self.host = host
         self.cache_seconds = cache_seconds
+        self.customer_login = customer_login
         self._follower_transport: Optional[WifiTransport] = None
         self._native_wifi: Optional[NativeApi] = None
+        self._native: Optional[NativeApi] = None
+        if not customer_login and password:
+            raise ValueError("customer_login=False and a customer password can't be combined")
         transport: Transport
         if key is not None:
-            customer = password or gw_pwd[-5:]
-            if not customer:
-                raise ValueError("the signed connection needs the customer password or the gateway Wi-Fi password")
+            # Without the login nothing stands in for the customer password:
+            # gw_pwd then only reads follower Powerwalls over the Wi-Fi.
+            customer = (password or gw_pwd[-5:]) if customer_login else None
+            if customer_login and not customer:
+                raise ValueError(
+                    "the signed connection needs the customer password or the gateway Wi-Fi password"
+                    " (or din= with customer_login=False)"
+                )
+            if not customer_login and not din:
+                raise ValueError("the signed connection without the customer login needs the gateway's DIN")
             self.tedapi_mode = MODE_V1R
             transport = SignedTransport(session, host, key, password=customer, timeout=timeout)
-            self._native: Optional[NativeApi] = NativeApi(session, host, customer, timeout=timeout)
+            if customer:
+                self._native = NativeApi(session, host, customer, timeout=timeout)
             if wifi_v1r_fallback and wifi_host and wifi_host != host:
                 fallback = SignedTransport(session, wifi_host, key, password=customer, timeout=timeout)
-                transport = FailoverTransport(transport, fallback)
-                self._native_wifi = NativeApi(session, wifi_host, customer, timeout=timeout)
+                transport = FailoverTransport(transport, fallback, din=din or None)
+                if customer:
+                    self._native_wifi = NativeApi(session, wifi_host, customer, timeout=timeout)
             if gw_pwd and wifi_host:
                 self._follower_transport = WifiTransport(session, gw_pwd, host=wifi_host, timeout=timeout)
         elif gw_pwd:
             self.tedapi_mode = MODE_FULL
             transport = WifiTransport(session, gw_pwd, host=host, timeout=timeout)
-            self._native = NativeApi(session, host, gw_pwd[-5:], timeout=timeout) if len(gw_pwd) >= 5 else None
+            if customer_login and len(gw_pwd) >= 5:
+                self._native = NativeApi(session, host, gw_pwd[-5:], timeout=timeout)
         else:
             raise ValueError("a key (signed connection) or the gateway Wi-Fi password is needed")
-        self.client = TedapiClient(transport)
+        self.client = TedapiClient(transport, din=din or None)
         self._cache: Dict[str, Tuple[float, Any]] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
         self._cooldown_until = 0.0
@@ -186,7 +212,11 @@ class Powerwall:
     # ── Connection ──────────────────────────────────────────────────
 
     async def connect(self) -> str:
-        """Fetch the gateway's DIN and return it."""
+        """Fetch the gateway's DIN and return it. Without the customer login
+        on the signed connection, the ``din`` that was given is returned and
+        nothing is sent: the first read shows whether the gateway answers."""
+        if not self.customer_login and self.tedapi_mode == MODE_V1R and self.client.din:
+            return self.client.din
         return await self.client.connect()
 
     @property
@@ -407,6 +437,7 @@ class Powerwall:
             neurio_meters=neurio,
             pw3_vitals=await self.get_pw3_vitals(force),
             native_aggregates=await self.get_native_meters_aggregates(force),
+            energy_counters=self.customer_login,
         )
 
     async def _api_status(self, force: bool) -> Optional[Dict[str, Any]]:

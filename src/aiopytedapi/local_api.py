@@ -576,6 +576,7 @@ def meters_aggregates(
     neurio_meters: Optional[Dict[str, Any]] = None,
     pw3_vitals: Optional[Dict[str, Any]] = None,
     native_aggregates: Optional[Dict[str, Any]] = None,
+    energy_counters: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """``/api/meters/aggregates``: ``site``, ``battery``, ``load``, ``solar``
     and, when ``config.json`` declares a generator meter, ``generator``.
@@ -587,6 +588,8 @@ def meters_aggregates(
     section. ``native_aggregates`` (the gateway's own ``/api/meters/aggregates``,
     when the customer login can read it) supplies the lifetime
     ``energy_exported`` / ``energy_imported`` (Wh); without it they stay 0.
+    With ``energy_counters`` False (a connection that can't read them) they
+    are None instead: not known, rather than zero.
 
     None when ``status`` or ``config`` is not a dict."""
     if not isinstance(config, dict) or not isinstance(status, dict):
@@ -611,7 +614,10 @@ def meters_aggregates(
         )
     for section in data.values():
         section["last_communication_time"] = timestamp
-    if isinstance(native_aggregates, dict):
+    if not energy_counters:
+        for section in data.values():
+            section["energy_exported"] = section["energy_imported"] = None
+    elif isinstance(native_aggregates, dict):
         for name, section in data.items():
             native = native_aggregates.get(name)
             if not isinstance(native, dict):

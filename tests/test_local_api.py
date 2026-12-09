@@ -1206,6 +1206,16 @@ class TestGenerator:
 
 
 class TestNativeEnergyMerge:
+    def test_counters_that_cannot_be_read_are_none_not_zero(self) -> None:
+        data = aggregates(status_with(GENERATOR_POWER), CONFIG_WITH_GENERATOR, energy_counters=False)
+        assert set(data) == {"site", "battery", "load", "solar", "generator"}
+        for section in data.values():
+            assert section["energy_imported"] is None and section["energy_exported"] is None
+        # Even when an answer is passed in.
+        data = aggregates(status_with({"site": 0}), native_aggregates=NATIVE, energy_counters=False)
+        assert data["site"]["energy_imported"] is None
+        assert "energy from gateway local API" not in (data["site"].get("disclaimer") or "")
+
     def test_merge_success_values_and_disclaimer(self) -> None:
         data = aggregates(status_with({"site": 0}), native_aggregates=NATIVE)
         assert data["site"]["energy_imported"] == 4902666.25

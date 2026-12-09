@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from aiopytedapi import (
+    Feature,
     GatewayBusyError,
     GatewayConnectionError,
     RsaKey,
@@ -265,6 +266,75 @@ def test_full_mode(mock_http: FakeSession) -> None:
     assert pw.client.transport.host == "192.168.91.1"
     assert pw._native is not None and pw._native._password == "FGHIJ"
     assert Powerwall(mock_http, gw_pwd="ABC")._native is None  # type: ignore[arg-type]
+
+
+def test_signed_mode_without_the_customer_login(mock_http: FakeSession, key: RsaKey) -> None:
+    pw = Powerwall(
+        mock_http,  # type: ignore[arg-type]
+        "192.0.2.10",
+        key=key,
+        din=GATEWAY_DIN,
+        customer_login=False,
+        gw_pwd="ABCDEFGHIJ",
+        wifi_host="192.168.91.1",
+        wifi_v1r_fallback=True,
+    )
+    assert pw.tedapi_mode == MODE_V1R and not pw.customer_login
+    transport = pw.client.transport
+    assert isinstance(transport, FailoverTransport)
+    # The Wi-Fi password is not used as the customer password, on either address.
+    assert transport.primary._password is None and transport.fallback._password is None
+    assert not transport.primary.customer_login
+    assert transport._din == GATEWAY_DIN
+    assert pw._native is None and pw._native_wifi is None
+    # It still reads the follower Powerwalls over the Wi-Fi.
+    assert isinstance(pw._follower_transport, WifiTransport)
+    assert pw.client.din == GATEWAY_DIN
+
+
+def test_without_the_customer_login_arguments(mock_http: FakeSession, key: RsaKey) -> None:
+    with pytest.raises(ValueError, match="DIN"):
+        Powerwall(mock_http, "192.0.2.10", key=key, customer_login=False)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="can't be combined"):
+        Powerwall(mock_http, "192.0.2.10", key=key, din=GATEWAY_DIN, customer_login=False, password="OWN")  # type: ignore[arg-type]
+    # No Wi-Fi password at all is fine.
+    pw = Powerwall(mock_http, "192.0.2.10", key=key, din=GATEWAY_DIN, customer_login=False)  # type: ignore[arg-type]
+    assert isinstance(pw.client.transport, SignedTransport) and pw._follower_transport is None
+    # A DIN with the login: the login stays, the DIN lookup is skipped.
+    pw = Powerwall(mock_http, "192.0.2.10", key=key, din=GATEWAY_DIN, gw_pwd="ABCDEFGHIJ")  # type: ignore[arg-type]
+    assert pw.client.din == GATEWAY_DIN and pw._native is not None
+    # The Gateway Wi-Fi connection: no classic API.
+    pw = Powerwall(mock_http, gw_pwd="ABCDEFGHIJ", customer_login=False)  # type: ignore[arg-type]
+    assert pw.tedapi_mode == MODE_FULL and pw._native is None
+
+
+async def test_without_the_customer_login_nothing_logs_in(mock_http: FakeSession, key: RsaKey) -> None:
+    pw = Powerwall(mock_http, "192.0.2.10", key=key, din=GATEWAY_DIN, customer_login=False, gw_pwd="ABCDEFGHIJ")  # type: ignore[arg-type]
+    # connect() gives the DIN back without a request.
+    assert await pw.connect() == GATEWAY_DIN
+    assert not mock_http.requests
+    stub = StubClient(CONFIG, STATUS)
+    stub.din = GATEWAY_DIN
+    pw.client = stub  # type: ignore[assignment]
+    assert await pw.get_native_status() is None
+    assert await pw.get_native_meters_aggregates(force=True) is None
+    aggregates = await pw.poll("/api/meters/aggregates")
+    for section in aggregates.values():
+        assert section["energy_imported"] is None and section["energy_exported"] is None
+    assert aggregates["site"]["instant_power"] is not None
+    assert (await pw.snapshot(alerts=False)).energy is None
+    assert not (await pw.capabilities()).supports(Feature.LIFETIME_COUNTERS)
+    assert await pw.level() is not None
+    assert await pw.poll("/api/status") is not None
+    await pw.set_reserve(20)
+    assert stub.written
+    assert not mock_http.requests and "connect" not in stub.calls
+
+
+async def test_connect_with_a_din_and_the_login_still_asks(mock_http: FakeSession, key: RsaKey) -> None:
+    pw = make(mock_http, key, StubClient(CONFIG, STATUS), din=GATEWAY_DIN)
+    assert await pw.connect() == GATEWAY_DIN
+    assert pw.client.calls["connect"] == 1  # type: ignore[attr-defined]
 
 
 def test_needs_a_credential(mock_http: FakeSession) -> None:

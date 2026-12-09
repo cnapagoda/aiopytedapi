@@ -16,6 +16,9 @@ Wi-Fi address (the same key, signed the same way):
   fails, nothing was sent.
 - If the home network is down when the DIN is first fetched, it starts
   tripped, on the Wi-Fi.
+- Without the customer login (``din`` given, connections without a
+  password) the gateway's DIN is never requested: the home-network retry is
+  a signed read of config.json instead.
 
 Ported from pypowerwall's TEDAPI v1r LAN failover with ``wifi_v1r_fallback``
 (MIT, Copyright (c) Jason A. Cox and contributors; see NOTICE).
@@ -50,11 +53,12 @@ def backoff(failures: int) -> float:
 class FailoverTransport(Transport):
     """A signed connection over the home network (``primary``) that fails
     over to the gateway's Wi-Fi address (``fallback``). Both must sign with
-    the same key."""
+    the same key. ``din`` is the gateway's DIN when the caller knows it
+    (needed when the connections have no customer login)."""
 
     signed = True
 
-    def __init__(self, primary: SignedTransport, fallback: SignedTransport) -> None:
+    def __init__(self, primary: SignedTransport, fallback: SignedTransport, *, din: Optional[str] = None) -> None:
         if primary.public_key_der != fallback.public_key_der:
             raise ValueError("both connections must sign with the same key")
         self.primary = primary
@@ -65,7 +69,7 @@ class FailoverTransport(Transport):
         self._retry_at = 0.0
         self._ready_until = 0.0
         self._last_failure_at = float("-inf")
-        self._din: Optional[str] = None
+        self._din: Optional[str] = din
 
     @property
     def public_key_der(self) -> bytes:
@@ -124,7 +128,13 @@ class FailoverTransport(Transport):
         # Claim the retry: others keep using the Wi-Fi meanwhile.
         self._retry_at = time.monotonic() + backoff(self._failures + 1)
         try:
-            din = await self.primary.get_din()
+            if self._din is not None and not self.primary.customer_login:
+                # No login: the DIN endpoint would refuse. A signed read
+                # shows as well that the home network answers.
+                din = self._din
+                await self.primary.send(self._probe(din), din)
+            else:
+                din = await self.primary.get_din()
         except GatewayConnectionError:
             wait = self._trip(self._failures + 1)
             _LOGGER.info("The gateway's home-network address is still down (retrying in %.0f s)", wait)
@@ -133,19 +143,24 @@ class FailoverTransport(Transport):
         self._reset()
         _LOGGER.warning("The gateway's home-network address answers again: using it")
 
-    async def _ensure_ready(self, din: str) -> None:
-        """A signed read over the Wi-Fi, at most every READY_SECONDS, before a
-        command goes that way. Raises if it fails: then nothing was sent."""
-        if time.monotonic() < self._ready_until:
-            return
-        self._ready_until = 0.0
+    @staticmethod
+    def _probe(din: str) -> pb.MessageEnvelope:
+        """A signed read of config.json."""
         probe = pb.MessageEnvelope()
         probe.deliveryChannel = pb.DELIVERY_CHANNEL_HERMES_COMMAND
         probe.sender.authorizedClient = pb.AUTHORIZED_CLIENT_TYPE_CUSTOMER_MOBILE_APP
         probe.recipient.din = din
         probe.filestore.readFileRequest.domain = pb.FILE_STORE_API_DOMAIN_CONFIG_JSON
         probe.filestore.readFileRequest.name = "config.json"
-        await self.fallback.send(probe, din)
+        return probe
+
+    async def _ensure_ready(self, din: str) -> None:
+        """A signed read over the Wi-Fi, at most every READY_SECONDS, before a
+        command goes that way. Raises if it fails: then nothing was sent."""
+        if time.monotonic() < self._ready_until:
+            return
+        self._ready_until = 0.0
+        await self.fallback.send(self._probe(din), din)
         self._ready_until = time.monotonic() + READY_SECONDS
 
     # ── Transport ───────────────────────────────────────────────────
