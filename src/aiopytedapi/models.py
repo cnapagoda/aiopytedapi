@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from ipaddress import IPv4Address
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from google.protobuf.internal.enum_type_wrapper import EnumTypeWrapper
 from google.protobuf.json_format import MessageToDict
@@ -780,3 +780,98 @@ class WallConnectorLifetimeStats:
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
+
+
+# ── Config writes: before and after ─────────────────────────────────
+
+_NUMBER_TOLERANCE = 1e-6
+
+
+def config_path_value(config: Mapping[str, Any], path: str) -> Any:
+    """The value at a dotted ``path`` in a config.json dict, or None when the
+    path, or any parent on the way, is missing or not an object."""
+    node: Any = config
+    for key in path.split("."):
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def config_values_equal(actual: Any, requested: Any) -> bool:
+    """Whether a config value (None when absent) matches the value asked for.
+
+    Numbers (not bool) match within 1e-6, and a bool never equals a number.
+    A requested None matches an absent path, and so does a requested False:
+    a gateway may drop a flag instead of storing false (reported for some
+    flags, not tried on hardware). Everything else uses ``==``."""
+    if actual is None and (requested is None or requested is False):
+        return True
+    if isinstance(actual, bool) or isinstance(requested, bool):
+        return isinstance(actual, bool) and isinstance(requested, bool) and actual == requested
+    if isinstance(actual, (int, float)) and isinstance(requested, (int, float)):
+        return abs(actual - requested) <= _NUMBER_TOLERANCE
+    return bool(actual == requested)
+
+
+@dataclass(frozen=True)
+class ConfigValueChange:
+    """One config.json value: what it was, what was asked, and (after a
+    verified write) what the gateway holds now."""
+
+    path: str  # dotted config.json path
+    before: Any  # value before (None when the path was absent)
+    requested: Any  # value asked for
+    after: Any = None  # value read back after the write (None when not read back or absent)
+
+    @property
+    def changed(self) -> bool:
+        """Whether the requested value differs from the value before."""
+        return not config_values_equal(self.before, self.requested)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "path": self.path,
+            "before": self.before,
+            "requested": self.requested,
+            "after": self.after,
+            "changed": self.changed,
+        }
+
+
+@dataclass(frozen=True)
+class ConfigChange:
+    """What a config.json update changes, or changed."""
+
+    values: Tuple[ConfigValueChange, ...]
+    written: bool  # a write was sent to the gateway
+    verified: bool  # the config was read back after the write
+
+    @property
+    def changed(self) -> Tuple[ConfigValueChange, ...]:
+        """The entries whose requested value differs from the value before."""
+        return tuple(value for value in self.values if value.changed)
+
+    @property
+    def unconfirmed(self) -> Tuple[str, ...]:
+        """The paths whose read-back differs from the requested value. Empty
+        unless the config was read back."""
+        if not self.verified:
+            return ()
+        return tuple(v.path for v in self.values if not config_values_equal(v.after, v.requested))
+
+    @property
+    def confirmed(self) -> Optional[bool]:
+        """None when the config was not read back, else whether every
+        requested value was found."""
+        return None if not self.verified else not self.unconfirmed
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "values": [value.to_dict() for value in self.values],
+            "written": self.written,
+            "verified": self.verified,
+            "changed": [value.path for value in self.changed],
+            "unconfirmed": list(self.unconfirmed),
+            "confirmed": self.confirmed,
+        }

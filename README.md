@@ -97,6 +97,21 @@ asyncio.run(main())
 - **Lifetime energy counters**: read from the gateway's classic `/api/meters/aggregates` with the customer login, when the firmware still serves it.
 - **Differences from pypowerwall**: failures raise instead of returning `None`, `go_off_grid()` without `confirm=True` raises `ValueError`, and there is no cloud fallback inside `Powerwall` (use `aiopytedapi.cloud`).
 
+### Preview and verify a settings write
+
+`preview_config()` reads the gateway's `config.json` and reports what a write would change, without writing (both connections). `apply_config()` writes (signed connection) and reports before and after: it sends no write when nothing would change, and reads the config back to check the gateway kept the values. `write_config()` and the setters work as before. Not tried on hardware.
+
+```python
+updates = {"site_info.backup_reserve_percent": 30}
+plan = await pw.preview_config(updates)
+print([(v.path, v.before, v.requested) for v in plan.changed])
+
+result = await pw.apply_config(updates)  # verify=True, skip_unchanged=True
+print(result.written, result.confirmed, result.unconfirmed)  # unconfirmed: paths the gateway did not keep
+```
+
+A requested `False` counts as kept when the gateway drops the flag instead of storing false (reported for some flags, not tried on hardware).
+
 The functions `Powerwall` builds its answers with take the gateway data as arguments and do no I/O: `local_api`, `readings`, `vitals`, `meters` and `config_updates`.
 
 ### For applications: snapshot, capabilities, diagnostics

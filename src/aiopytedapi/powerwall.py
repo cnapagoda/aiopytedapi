@@ -68,6 +68,7 @@ from .local_api import (
 )
 from .local_api_stubs import STUB_ENDPOINTS, stub_endpoint
 from .meters import aggregate_neurio_data, derive_meter_config, has_remote_meter, remote_meter_readings
+from .models import ConfigChange
 from .native import NativeApi
 from .snapshot import Capabilities, SiteSnapshot
 from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
@@ -644,6 +645,24 @@ class Powerwall:
         :meth:`TedapiClient.update_config <aiopytedapi.TedapiClient.update_config>`."""
         try:
             return await self.client.update_config(updates)
+        finally:
+            self._invalidate("config")
+
+    async def preview_config(self, updates: Dict[str, Any]) -> ConfigChange:
+        """What :meth:`write_config` would change, without writing. Reads
+        config.json from the gateway (not the cache); both connections. See
+        :meth:`TedapiClient.preview_config_update <aiopytedapi.TedapiClient.preview_config_update>`."""
+        return await self.client.preview_config_update(updates)
+
+    async def apply_config(
+        self, updates: Dict[str, Any], *, verify: bool = True, skip_unchanged: bool = True
+    ) -> ConfigChange:
+        """Change config.json values and report before and after (a
+        :class:`ConfigChange`). Signed connection only; skips the write when
+        nothing would change, and reads the config back when ``verify``. See
+        :meth:`TedapiClient.apply_config_update <aiopytedapi.TedapiClient.apply_config_update>`."""
+        try:
+            return await self.client.apply_config_update(updates, verify=verify, skip_unchanged=skip_unchanged)
         finally:
             self._invalidate("config")
 

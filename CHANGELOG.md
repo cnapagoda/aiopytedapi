@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- **Preview and verify config writes**: `Powerwall.preview_config()` / `TedapiClient.preview_config_update()` show what a config.json write would change without writing; `apply_config()` / `apply_config_update()` write and return a `ConfigChange` (before, requested and read-back values per path, `confirmed`/`unconfirmed`), skip the write when nothing changes and read the config back by default. Existing setters and `write_config()` are unchanged. Not tried on hardware.
+
 ## 0.3.2 (2026-12-09)
 
 - **Signed connection without the customer login** on `Powerwall`: `Powerwall(session, host, key=key, din="...", customer_login=False)`. Nothing logs in, on the home network or on the Wi-Fi failover address, and the last 5 characters of `gw_pwd` are not used as the customer password: `gw_pwd` then only reads follower Powerwall 3s over the Gateway Wi-Fi. Reads, settings and commands work as with the login. Tested on a Powerwall 3 (firmware 26.34.3) on both addresses: reads and settings writes.

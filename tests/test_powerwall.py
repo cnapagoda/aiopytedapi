@@ -29,7 +29,7 @@ from aiopytedapi import (
 from aiopytedapi import powerwall as pwmod
 from aiopytedapi._proto import tedapi_pb2 as pb
 from aiopytedapi.failover import FailoverTransport
-from aiopytedapi.models import BackupEvents, IslandModeResult
+from aiopytedapi.models import BackupEvents, ConfigChange, ConfigValueChange, IslandModeResult
 from aiopytedapi.powerwall import MODE_FULL, MODE_V1R, Powerwall
 from aiopytedapi.transport import Transport
 from aiopytedapi.vitals import build_pw3_vitals
@@ -127,6 +127,15 @@ class StubClient:
         self._check("update_config")
         self.written.append(dict(updates))
         return {"written": True}
+
+    async def preview_config_update(self, updates: Dict[str, Any]) -> ConfigChange:
+        self._check("preview_config_update")
+        return ConfigChange(tuple(ConfigValueChange(p, None, v) for p, v in updates.items()), False, False)
+
+    async def apply_config_update(self, updates: Dict[str, Any], **options: Any) -> ConfigChange:
+        self._check("apply_config_update")
+        self.written.append({"updates": dict(updates), **options})
+        return ConfigChange(tuple(ConfigValueChange(p, None, v) for p, v in updates.items()), True, False)
 
     async def get_backup_events(self) -> BackupEvents:
         self._check("get_backup_events")
@@ -767,6 +776,35 @@ async def test_write_config_drops_the_cache_on_failure(pw2: Powerwall) -> None:
     client.errors["update_config"] = TedapiError("refused")
     with pytest.raises(TedapiError):
         await pw2.write_config({"site_info.x": 1})
+    await pw2.get_config()
+    assert client.calls["config"] == 2
+
+
+async def test_preview_config_reads_the_gateway_not_the_cache(pw2: Powerwall) -> None:
+    client: StubClient = pw2.client  # type: ignore[assignment]
+    await pw2.get_config()
+    change = await pw2.preview_config({"site_info.x": 1})
+    assert client.calls["preview_config_update"] == 1 and client.calls["config"] == 1
+    assert change.written is False and change.values[0].requested == 1
+    assert client.written == []
+
+
+async def test_apply_config_passes_options_and_drops_the_cache(pw2: Powerwall) -> None:
+    client: StubClient = pw2.client  # type: ignore[assignment]
+    await pw2.get_config()
+    change = await pw2.apply_config({"site_info.x": 1}, verify=False, skip_unchanged=False)
+    assert change.written is True
+    assert client.written == [{"updates": {"site_info.x": 1}, "verify": False, "skip_unchanged": False}]
+    await pw2.get_config()
+    assert client.calls["config"] == 2
+
+
+async def test_apply_config_drops_the_cache_on_failure(pw2: Powerwall) -> None:
+    client: StubClient = pw2.client  # type: ignore[assignment]
+    await pw2.get_config()
+    client.errors["apply_config_update"] = TedapiError("refused")
+    with pytest.raises(TedapiError):
+        await pw2.apply_config({"site_info.x": 1})
     await pw2.get_config()
     assert client.calls["config"] == 2
 

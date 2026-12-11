@@ -11,6 +11,8 @@ import logging
 import pytest
 
 from aiopytedapi import (
+    ConfigChange,
+    ConfigValueChange,
     GatewayRejectedError,
     NotSupportedError,
     RsaKey,
@@ -418,3 +420,162 @@ async def test_remove_client_pinned_bytes(key: RsaKey) -> None:
     await TedapiClient(transport).remove_authorized_client(b"\x01\x02")
     # Same bytes as pypowerwall's remove_authorized_client builds.
     assert transport.sent[0].SerializeToString().hex() == COMMAND_PREFIX + "62061a040a020102"
+
+
+# ── Config preview and apply (before / after) ───────────────────────
+
+CONFIG = {"site_info": {"backup_reserve_percent": 20, "ratio": 9.75, "flag": True}, "vin": "X"}
+
+
+def reads(transport: FakeTransport) -> list[pb.MessageEnvelope]:
+    return [e for e in transport.sent if e.filestore.WhichOneof("message") == "readFileRequest"]
+
+
+def writes(transport: FakeTransport) -> list[pb.MessageEnvelope]:
+    return [e for e in transport.sent if e.filestore.WhichOneof("message") == "updateFileRequest"]
+
+
+async def test_preview_config_reads_once_and_writes_nothing() -> None:
+    transport = FakeTransport(config_answer(CONFIG))
+    change = await TedapiClient(transport).preview_config_update(
+        {"site_info.backup_reserve_percent": 30, "site_info.new": 1, "other.deep.x": 2, "site_info.flag": True}
+    )
+    assert len(transport.sent) == 1 and len(reads(transport)) == 1
+    assert (change.written, change.verified, change.confirmed, change.unconfirmed) == (False, False, None, ())
+    assert [(v.path, v.before, v.requested, v.after) for v in change.values] == [
+        ("site_info.backup_reserve_percent", 20, 30, None),
+        ("site_info.new", None, 1, None),
+        ("other.deep.x", None, 2, None),
+        ("site_info.flag", True, True, None),
+    ]
+    assert [v.path for v in change.changed] == [
+        "site_info.backup_reserve_percent",
+        "site_info.new",
+        "other.deep.x",
+    ]
+
+
+async def test_preview_config_works_on_the_wifi_connection() -> None:
+    transport = FakeTransport(config_answer(CONFIG), signed=False)
+    change = await TedapiClient(transport).preview_config_update({"vin": "Y"})
+    assert change.values[0].before == "X"
+    assert len(transport.sent) == 1
+
+
+async def test_config_update_needs_values() -> None:
+    transport = FakeTransport()
+    client = TedapiClient(transport)
+    with pytest.raises(ValueError, match="no config values"):
+        await client.preview_config_update({})
+    with pytest.raises(ValueError, match="no config values"):
+        await client.apply_config_update({})
+    assert transport.sent == []
+
+
+async def test_apply_config_needs_signed_connection_before_any_request() -> None:
+    transport = FakeTransport(signed=False)
+    with pytest.raises(SignedConnectionRequired):
+        await TedapiClient(transport).apply_config_update({"vin": "Y"})
+    assert transport.sent == []
+
+
+async def test_apply_config_nothing_to_change_sends_no_write() -> None:
+    transport = FakeTransport(config_answer(CONFIG))
+    change = await TedapiClient(transport).apply_config_update(
+        {"site_info.backup_reserve_percent": 20, "site_info.ratio": 9.750000001, "site_info.nothing": False}
+    )
+    assert (change.written, change.verified, change.confirmed, change.changed) == (False, False, None, ())
+    assert len(transport.sent) == 1 and writes(transport) == []
+
+
+async def test_apply_config_skip_unchanged_false_writes_anyway() -> None:
+    transport = FakeTransport(config_answer(CONFIG), update_ack(), config_answer(CONFIG))
+    change = await TedapiClient(transport).apply_config_update(
+        {"site_info.backup_reserve_percent": 20}, skip_unchanged=False
+    )
+    assert change.written and change.confirmed is True and change.changed == ()
+    assert len(writes(transport)) == 1
+
+
+async def test_apply_config_writes_with_the_hash_of_one_read_and_verifies(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    after = {"site_info": {"backup_reserve_percent": 30, "ratio": 9.75, "flag": True, "made": {"x": 1}}, "vin": "X"}
+    transport = FakeTransport(config_answer(CONFIG, b"H7"), update_ack(), config_answer(after, b"H8"))
+    updates = {"site_info.backup_reserve_percent": 30, "site_info.made.x": 1}
+    with caplog.at_level(logging.INFO):
+        change = await TedapiClient(transport).apply_config_update(updates)
+    kinds = [e.filestore.WhichOneof("message") for e in transport.sent]
+    assert kinds == ["readFileRequest", "updateFileRequest", "readFileRequest"]
+    assert transport.sent[1].filestore.updateFileRequest.hash == b"H7"
+    written = json.loads(transport.sent[1].filestore.updateFileRequest.file.blob)
+    assert written["site_info"]["made"] == {"x": 1} and written["site_info"]["backup_reserve_percent"] == 30
+    assert (change.written, change.verified, change.confirmed, change.unconfirmed) == (True, True, True, ())
+    assert [(v.before, v.requested, v.after) for v in change.values] == [(20, 30, 30), (None, 1, 1)]
+    assert "site_info.backup_reserve_percent, site_info.made.x" in caplog.text
+    assert "30" not in caplog.text.replace("site_info.backup_reserve_percent", "")
+
+
+async def test_apply_config_reports_what_the_gateway_did_not_keep() -> None:
+    kept = {"site_info": {"backup_reserve_percent": 20, "other": 5}}
+    transport = FakeTransport(config_answer(CONFIG), update_ack(), config_answer(kept))
+    change = await TedapiClient(transport).apply_config_update(
+        {"site_info.backup_reserve_percent": 30, "site_info.other": 5}
+    )
+    assert change.confirmed is False
+    assert change.unconfirmed == ("site_info.backup_reserve_percent",)
+
+
+async def test_apply_config_without_verify_does_not_read_back() -> None:
+    transport = FakeTransport(config_answer(CONFIG), update_ack())
+    change = await TedapiClient(transport).apply_config_update({"vin": "Y"}, verify=False)
+    assert (change.written, change.verified, change.confirmed, change.unconfirmed) == (True, False, None, ())
+    assert change.values[0].after is None
+    assert len(transport.sent) == 2
+
+
+async def test_apply_config_false_flag_dropped_by_the_gateway_is_confirmed() -> None:
+    transport = FakeTransport(config_answer(CONFIG), update_ack(), config_answer({"site_info": {}, "vin": "X"}))
+    change = await TedapiClient(transport).apply_config_update({"site_info.flag": False})
+    assert change.changed[0].before is True
+    assert change.confirmed is True
+
+
+async def test_apply_config_write_failure_propagates() -> None:
+    transport = FakeTransport(config_answer(CONFIG), error_answer(5, "hash mismatch"))
+    with pytest.raises(GatewayRejectedError):
+        await TedapiClient(transport).apply_config_update({"vin": "Y"})
+    assert len(transport.sent) == 2
+
+
+async def test_config_value_comparison() -> None:
+    transport = FakeTransport(config_answer(CONFIG))
+    change = await TedapiClient(transport).preview_config_update(
+        {
+            "site_info.ratio": 9.750000001,  # within tolerance
+            "site_info.flag": 1,  # a bool never equals a number
+            "site_info.backup_reserve_percent": True,
+            "site_info.missing": None,
+            "site_info.backup_reserve_percent.sub": 1,  # parent is a number
+            "vin": "X",
+        }
+    )
+    assert [v.changed for v in change.values] == [False, True, True, False, True, False]
+    assert change.values[4].before is None
+
+
+def test_config_change_to_dict() -> None:
+    value = ConfigValueChange("a.b", 1, 2, 3)
+    assert value.to_dict() == {"path": "a.b", "before": 1, "requested": 2, "after": 3, "changed": True}
+    change = ConfigChange((value, ConfigValueChange("c", None, False, None)), written=True, verified=True)
+    assert change.to_dict() == {
+        "values": [
+            value.to_dict(),
+            {"path": "c", "before": None, "requested": False, "after": None, "changed": False},
+        ],
+        "written": True,
+        "verified": True,
+        "changed": ["a.b"],
+        "unconfirmed": ["a.b"],
+        "confirmed": False,
+    }
