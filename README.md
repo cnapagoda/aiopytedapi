@@ -84,7 +84,7 @@ asyncio.run(main())
 | At a glance | `snapshot()` (typed), `capabilities()`, `diagnostics()` (masked) |
 | Classic local API | `poll(path)`: `/api/meters/aggregates`, `/api/status`, `/api/system_status`, `/api/system_status/soe`, `/api/system_status/grid_status`, `/api/operation`, `/api/site_info`, `/api/site_info/site_name`, `/vitals`, and pypowerwall's placeholders for the rest |
 | Readings | `power()`, `level()`, `grid_status()`, `vitals()`, `status()`, `system_status()`, `alerts()`, `get_time_remaining()`, `version()`, `din()`, `uptime()`, `get_pw3_vitals()` |
-| Settings | `get_reserve()`, `set_reserve()`, `get_mode()`, `set_mode()`, `set_operation()`, `get_grid_charging()`, `set_grid_charging()`, `get_grid_export()`, `set_grid_export()`, `get_config()`, `write_config()` |
+| Settings | `get_reserve()`, `set_reserve()`, `get_mode()`, `set_mode()`, `set_operation()`, `get_grid_charging()`, `set_grid_charging()`, `get_grid_export()`, `set_grid_export()`, `get_tou_strategy()`, `set_tou_strategy()`, `get_solar_curtailment()`, `set_solar_curtailment()`, `capture_settings()`, `restore_settings()`, `settings_override()`, `get_config()`, `write_config()` |
 | Commands (signed) | `schedule_max_backup()`, `cancel_max_backup()`, `get_backup_events()`, `go_off_grid(confirm=True)`, `request_black_start(confirm=True)`, `reconnect_grid()`, `dispatch_battery_power()`, `resume_battery_operation()` |
 | State | `tedapi_mode` (`"v1r"` or `"full"`), `lan_failed` |
 
@@ -96,6 +96,21 @@ asyncio.run(main())
 - **Powerwall 3 sites**: every Powerwall's vitals are read: the leader through the gateway, followers over the Gateway Wi-Fi (which needs `gw_pwd` and `wifi_host` on the signed connection, and backs off after a failure).
 - **Lifetime energy counters**: read from the gateway's classic `/api/meters/aggregates` with the customer login, when the firmware still serves it.
 - **Differences from pypowerwall**: failures raise instead of returning `None`, `go_off_grid()` without `confirm=True` raises `ValueError`, and there is no cloud fallback inside `Powerwall` (use `aiopytedapi.cloud`).
+
+### Override settings for a while
+
+`settings_override()` captures the settings, applies your changes, and puts the captured values back when the block ends, also after an exception or cancellation (signed connection). Build the changes with the functions of `aiopytedapi.config_updates`. Not tried on hardware.
+
+```python
+from aiopytedapi import config_updates as cu
+
+updates = {**cu.grid_export_updates("never"), **cu.mode_updates("backup")}
+async with pw.settings_override(updates) as capture:
+    save(capture.to_dict())  # your own storage: nothing is restored if the process dies in the block
+    ...
+```
+
+`capture_settings()` returns a `SettingsCapture` of the raw config values (reserve, mode, grid charging, grid export, time-of-use strategy, solar curtailment); `restore_settings(SettingsCapture.from_dict(saved))` writes it back after a restart. Settings that were absent are not removed again.
 
 ### Preview and verify a settings write
 

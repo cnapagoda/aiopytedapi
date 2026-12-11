@@ -350,6 +350,28 @@ def get_grid_export(config: Any) -> Optional[str]:
     return _lookup(config, ("site_info", "customer_preferred_export_rule")) or "battery_ok"
 
 
+def get_tou_strategy(config: Any) -> Optional[str]:
+    """The time-of-use strategy: ``config.json``'s ``strategy.TOU_mode``
+    (``"economic"`` is the one value seen in use). None when it is absent or
+    not a non-empty string."""
+    if not isinstance(config, dict):
+        return None
+    value = _lookup(config, ("strategy", "TOU_mode"))
+    return value if isinstance(value, str) and value else None
+
+
+def get_solar_curtailment(config: Any) -> Optional[bool]:
+    """Whether solar curtailment while on grid is on:
+    ``site_info.on_grid_solar_curtailment_enabled``. The gateway is reported
+    to drop the key when it is off, so absent means False. None when there is
+    no ``site_info`` object (nothing was read) or the value is not a bool."""
+    site_info = config.get("site_info") if isinstance(config, dict) else None
+    if not isinstance(site_info, dict):
+        return None
+    value = site_info.get("on_grid_solar_curtailment_enabled", False)
+    return value if isinstance(value, bool) else None
+
+
 def parse_version(version: Any) -> Optional[int]:
     """A firmware version as an integer (``"23.44.1"`` -> 234401: two digits
     per part, missing parts as 0), for comparing versions. None when it has

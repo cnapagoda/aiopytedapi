@@ -29,7 +29,7 @@ from aiopytedapi import (
 from aiopytedapi import powerwall as pwmod
 from aiopytedapi._proto import tedapi_pb2 as pb
 from aiopytedapi.failover import FailoverTransport
-from aiopytedapi.models import BackupEvents, ConfigChange, ConfigValueChange, IslandModeResult
+from aiopytedapi.models import BackupEvents, ConfigChange, ConfigValueChange, IslandModeResult, SettingsCapture
 from aiopytedapi.powerwall import MODE_FULL, MODE_V1R, Powerwall
 from aiopytedapi.transport import Transport
 from aiopytedapi.vitals import build_pw3_vitals
@@ -844,3 +844,233 @@ async def test_dispatch_commands(pw2: Powerwall) -> None:
     assert await pw2.dispatch_battery_power(-2000, 300) == {"power_watts": -2000.0, "duration_seconds": 300}
     assert await pw2.resume_battery_operation() == {"resume_battery_operation": True}
     assert client.commands == [("dispatch", -2000, 300), "resume"]
+
+
+# ── Time-of-use strategy, solar curtailment, capture and override ───
+
+
+class SettingsClient(StubClient):
+    """Applies each update to its config, like a gateway that keeps what it is given."""
+
+    def __init__(self, config: Dict[str, Any], status: Dict[str, Any]) -> None:
+        super().__init__(config, status)
+        self.apply_errors: List[Optional[Exception]] = []  # one entry per apply call, in order
+
+    async def apply_config_update(self, updates: Dict[str, Any], **options: Any) -> ConfigChange:
+        change = await super().apply_config_update(updates, **options)
+        if self.apply_errors:
+            error = self.apply_errors.pop(0)
+            if error is not None:
+                raise error
+        for path, value in updates.items():
+            node = self.config
+            *parents, last = path.split(".")
+            for key in parents:
+                node = node.setdefault(key, {})
+            node[last] = value
+        return change
+
+
+SETTINGS_CONFIG = {
+    "default_real_mode": "self_consumption",
+    "site_info": {
+        "backup_reserve_percent": 9.75,
+        "disallow_charge_from_grid_with_solar_installed": True,
+        "customer_preferred_export_rule": "battery_ok",
+    },
+    "strategy": {"TOU_mode": "economic"},
+}
+
+
+@pytest.fixture
+def pws(mock_http: FakeSession, key: RsaKey) -> Powerwall:
+    return make(mock_http, key, SettingsClient(SETTINGS_CONFIG, STATUS))  # type: ignore[arg-type]
+
+
+def applied(pw: Powerwall) -> List[Dict[str, Any]]:
+    client: SettingsClient = pw.client  # type: ignore[assignment]
+    return [entry["updates"] for entry in client.written]
+
+
+async def test_tou_strategy_and_solar_curtailment_getters_use_the_cache(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    assert await pws.get_tou_strategy() == "economic"
+    assert await pws.get_solar_curtailment() is False
+    assert client.calls["config"] == 1
+    client.config["strategy"]["TOU_mode"] = "other"
+    client.config["site_info"]["on_grid_solar_curtailment_enabled"] = True
+    assert await pws.get_tou_strategy() == "economic"  # cached
+    assert await pws.get_tou_strategy(force=True) == "other"
+    assert await pws.get_solar_curtailment() is True  # the forced read refreshed the cache
+    assert client.calls["config"] == 2
+    client.config["site_info"]["on_grid_solar_curtailment_enabled"] = False
+    assert await pws.get_solar_curtailment() is True
+    assert await pws.get_solar_curtailment(force=True) is False
+    assert client.calls["config"] == 3
+
+
+async def test_set_tou_strategy_and_solar_curtailment(pws: Powerwall) -> None:
+    change = await pws.set_tou_strategy(" self_powered ", verify=False)
+    assert isinstance(change, ConfigChange) and change.written
+    change = await pws.set_solar_curtailment(True)
+    assert isinstance(change, ConfigChange)
+    assert applied(pws) == [
+        {"strategy.TOU_mode": "self_powered"},
+        {"site_info.on_grid_solar_curtailment_enabled": True},
+    ]
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    assert [e["verify"] for e in client.written] == [False, True]
+
+
+async def test_new_setters_check_input_before_any_request(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    with pytest.raises(ValueError, match="strategy"):
+        await pws.set_tou_strategy("  ")
+    with pytest.raises(ValueError, match="True or False"):
+        await pws.set_solar_curtailment(1)  # type: ignore[arg-type]
+    assert client.written == [] and client.calls["apply_config_update"] == 0
+
+
+async def test_new_setters_need_the_signed_connection_before_any_request(mock_http: FakeSession, key: RsaKey) -> None:
+    from aiopytedapi import SignedConnectionRequired, TedapiClient
+
+    from .conftest import FakeTransport
+
+    transport = FakeTransport(signed=False)
+    pw = Powerwall(mock_http, "192.0.2.10", key=key, gw_pwd="ABCDEFGHIJ")  # type: ignore[arg-type]
+    pw.client = TedapiClient(transport)
+    with pytest.raises(SignedConnectionRequired):
+        await pw.set_tou_strategy("economic")
+    with pytest.raises(SignedConnectionRequired):
+        await pw.set_solar_curtailment(True)
+    with pytest.raises(SignedConnectionRequired):
+        await pw.restore_settings(SettingsCapture({"default_real_mode": "backup"}))
+    assert transport.sent == []
+
+
+async def test_capture_settings_reads_once_uncached_and_holds_none_for_absent(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    await pws.get_config()  # cached
+    client.config["default_real_mode"] = "backup"
+    capture = await pws.capture_settings()
+    assert client.calls["config"] == 2  # one more, not from the cache
+    assert dict(capture.values) == {
+        "site_info.backup_reserve_percent": 9.75,  # raw
+        "default_real_mode": "backup",
+        "site_info.disallow_charge_from_grid_with_solar_installed": True,  # raw flag
+        "site_info.customer_preferred_export_rule": "battery_ok",
+        "strategy.TOU_mode": "economic",
+        "site_info.on_grid_solar_curtailment_enabled": None,
+    }
+    assert set(capture.values) == set(pwmod.config_updates.CAPTURED_PATHS)
+
+
+async def test_restore_settings_writes_only_values_that_are_set(pws: Powerwall) -> None:
+    capture = SettingsCapture({"default_real_mode": "backup", "strategy.TOU_mode": None})
+    await pws.restore_settings(capture, verify=False)
+    assert applied(pws) == [{"default_real_mode": "backup"}]
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    assert client.written[0]["verify"] is False
+
+
+async def test_restore_settings_with_nothing_to_write_raises(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    with pytest.raises(ValueError, match="no values"):
+        await pws.restore_settings(SettingsCapture({"default_real_mode": None}))
+    with pytest.raises(ValueError, match="no values"):
+        await pws.restore_settings(SettingsCapture({}))
+    assert client.calls["apply_config_update"] == 0
+
+
+async def test_settings_override_applies_and_restores_only_the_overridden_paths(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    updates = {**pwmod.config_updates.mode_updates("backup"), **pwmod.config_updates.grid_export_updates("never")}
+    async with pws.settings_override(updates) as capture:
+        assert capture.values["default_real_mode"] == "self_consumption"
+        assert capture.values["strategy.TOU_mode"] == "economic"  # the whole capture
+        assert client.config["default_real_mode"] == "backup"
+        assert client.config["site_info"]["customer_preferred_export_rule"] == "never"
+    assert applied(pws) == [
+        updates,
+        {"default_real_mode": "self_consumption", "site_info.customer_preferred_export_rule": "battery_ok"},
+    ]
+    assert client.config == SETTINGS_CONFIG
+
+
+async def test_settings_override_restores_when_the_block_raises(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    with pytest.raises(KeyError, match="boom"):
+        async with pws.settings_override(pwmod.config_updates.mode_updates("backup")):
+            raise KeyError("boom")
+    assert client.config["default_real_mode"] == "self_consumption"
+    assert applied(pws)[-1] == {"default_real_mode": "self_consumption"}
+
+
+async def test_settings_override_block_error_wins_over_a_restore_failure(
+    pws: Powerwall, caplog: pytest.LogCaptureFixture
+) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    client.apply_errors = [None, TedapiError("secret 9.75 refused")]
+    with caplog.at_level("ERROR", logger="aiopytedapi.powerwall"), pytest.raises(KeyError, match="boom"):
+        async with pws.settings_override(pwmod.config_updates.reserve_updates(50)):
+            raise KeyError("boom")
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1
+    assert "site_info.backup_reserve_percent" in errors[0].getMessage()
+    assert "TedapiError" in errors[0].getMessage()
+    assert "9.75" not in caplog.text and "52.5" not in caplog.text and "secret" not in caplog.text
+
+
+async def test_settings_override_restore_failure_propagates_without_a_block_error(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    client.apply_errors = [None, TedapiError("restore refused")]
+    with pytest.raises(TedapiError, match="restore refused"):
+        async with pws.settings_override(pwmod.config_updates.mode_updates("backup")):
+            pass
+
+
+async def test_settings_override_failed_apply_still_restores(pws: Powerwall, caplog: pytest.LogCaptureFixture) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    client.apply_errors = [TedapiError("apply refused")]
+    entered = False
+    with pytest.raises(TedapiError, match="apply refused"):
+        async with pws.settings_override(pwmod.config_updates.mode_updates("backup")):
+            entered = True
+    assert not entered
+    assert applied(pws) == [{"default_real_mode": "backup"}, {"default_real_mode": "self_consumption"}]
+
+
+async def test_settings_override_failed_apply_and_failed_restore_keep_the_apply_error(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    client.apply_errors = [TedapiError("apply refused"), TedapiError("restore refused")]
+    with pytest.raises(TedapiError, match="apply refused"):
+        async with pws.settings_override(pwmod.config_updates.mode_updates("backup")):
+            pass  # pragma: no cover
+    assert len(client.written) == 2
+
+
+async def test_settings_override_restores_after_cancellation(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    with pytest.raises(asyncio.CancelledError):
+        async with pws.settings_override(pwmod.config_updates.mode_updates("backup")):
+            raise asyncio.CancelledError
+    assert client.config["default_real_mode"] == "self_consumption"
+    assert len(client.written) == 2
+
+
+@pytest.mark.parametrize("updates", [{}, {"vin": "x"}, {"default_real_mode": "backup", "site_info.other": 1}])
+async def test_settings_override_rejects_other_paths_before_any_request(
+    pws: Powerwall, updates: Dict[str, Any]
+) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    with pytest.raises(ValueError, match=r"no settings|not an overridable"):
+        async with pws.settings_override(updates):
+            pass  # pragma: no cover
+    assert client.calls["config"] == 0 and client.calls["apply_config_update"] == 0
+
+
+async def test_settings_override_passes_verify_on_both_writes(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    async with pws.settings_override(pwmod.config_updates.mode_updates("backup"), verify=False):
+        pass
+    assert [e["verify"] for e in client.written] == [False, False]

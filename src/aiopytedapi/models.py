@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import math
 import time
+import types
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from ipaddress import IPv4Address
@@ -22,6 +23,7 @@ from google.protobuf.internal.enum_type_wrapper import EnumTypeWrapper
 from google.protobuf.json_format import MessageToDict
 
 from ._proto import tedapi_pb2 as pb
+from .config_updates import CAPTURED_PATHS
 from .keys import fingerprint
 
 Number = Union[int, float]
@@ -875,3 +877,40 @@ class ConfigChange:
             "unconfirmed": list(self.unconfirmed),
             "confirmed": self.confirmed,
         }
+
+
+@dataclass(frozen=True)
+class SettingsCapture:
+    """The settings an application may override, as config.json holds them.
+
+    ``values`` maps each dotted path of :data:`aiopytedapi.config_updates.CAPTURED_PATHS`
+    to the raw value in config.json (None when the key is absent). The values
+    are raw: the reserve is the gateway's percent (not the Tesla app scale) and
+    grid charging is the ``disallow`` flag, so a restore writes back exactly
+    what was read. The mapping is read-only."""
+
+    values: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        unknown = [path for path in self.values if path not in CAPTURED_PATHS]
+        if unknown:
+            raise ValueError(f"not a capturable setting: {', '.join(map(str, unknown))}")
+        object.__setattr__(self, "values", types.MappingProxyType(dict(self.values)))
+
+    def to_dict(self) -> Dict[str, Any]:
+        """``{"version": 1, "values": {...}}``, serialisable with ``json``."""
+        return {"version": 1, "values": dict(self.values)}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SettingsCapture:
+        """The capture :meth:`to_dict` made. Raises ValueError for a wrong
+        version or shape, or a path that is not capturable."""
+        if not isinstance(data, Mapping):
+            raise ValueError("a settings capture must be a mapping")
+        version = data.get("version")
+        if isinstance(version, bool) or version != 1:
+            raise ValueError(f"unsupported settings capture version: {version!r}")
+        values = data.get("values")
+        if not isinstance(values, Mapping):
+            raise ValueError("a settings capture needs a 'values' mapping")
+        return cls(values)

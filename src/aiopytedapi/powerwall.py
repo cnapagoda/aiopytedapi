@@ -40,16 +40,17 @@ follower and classic API logic of ``TEDAPI``
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import inspect
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union, cast
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union, cast
 
 import aiohttp
 
-from . import config_updates, readings
+from . import config_updates, models, readings
 from .client import TedapiClient
 from .diagnostics import redact
 from .exceptions import GatewayBusyError, TedapiError
@@ -68,7 +69,7 @@ from .local_api import (
 )
 from .local_api_stubs import STUB_ENDPOINTS, stub_endpoint
 from .meters import aggregate_neurio_data, derive_meter_config, has_remote_meter, remote_meter_readings
-from .models import ConfigChange
+from .models import ConfigChange, SettingsCapture
 from .native import NativeApi
 from .snapshot import Capabilities, SiteSnapshot
 from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
@@ -639,6 +640,17 @@ class Powerwall:
         """The grid export rule (``battery_ok``, ``pv_only``, ``never``)."""
         return readings.get_grid_export(await self.get_config(force))
 
+    @_one_fetch_per_call
+    async def get_tou_strategy(self, force: bool = False) -> Optional[str]:
+        """The time-of-use strategy (``economic`` is the one value seen in use)."""
+        return readings.get_tou_strategy(await self.get_config(force))
+
+    @_one_fetch_per_call
+    async def get_solar_curtailment(self, force: bool = False) -> Optional[bool]:
+        """Whether solar curtailment while on grid is on (False when the
+        gateway has no such key; None when the config has no ``site_info``)."""
+        return readings.get_solar_curtailment(await self.get_config(force))
+
     async def write_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Change config.json values (dotted paths) and return the config as
         written. Signed connection only; see
@@ -689,6 +701,86 @@ class Powerwall:
         """Set the grid export rule (``battery_ok``, ``pv_only``, ``never``)."""
         await self.write_config(config_updates.grid_export_updates(mode))
         return True
+
+    async def set_tou_strategy(self, strategy: str, *, verify: bool = True) -> ConfigChange:
+        """Set the time-of-use strategy. Signed connection only; see
+        :meth:`apply_config`. The gateway is reported to accept any string, so
+        a typo sets a strategy it doesn't know. Not tried on hardware."""
+        return await self.apply_config(config_updates.tou_strategy_updates(strategy), verify=verify)
+
+    async def set_solar_curtailment(self, enabled: bool, *, verify: bool = True) -> ConfigChange:
+        """Turn solar curtailment while on grid on or off. Signed connection
+        only; see :meth:`apply_config`. Not tried on hardware."""
+        return await self.apply_config(config_updates.solar_curtailment_updates(enabled), verify=verify)
+
+    # ── Capture and restore settings ─────────────────────────────────
+
+    async def capture_settings(self) -> SettingsCapture:
+        """The current raw value of every setting in
+        :data:`aiopytedapi.config_updates.CAPTURED_PATHS` (None for a key the
+        config doesn't hold), from one fresh read of config.json. Works on
+        both connections."""
+        config = await self.get_config(force=True)
+        return SettingsCapture({path: models.config_path_value(config, path) for path in config_updates.CAPTURED_PATHS})
+
+    async def restore_settings(self, capture: SettingsCapture, *, verify: bool = True) -> ConfigChange:
+        """Write the values of ``capture`` back through :meth:`apply_config`
+        (nothing is written when nothing differs). Paths captured as None are
+        left alone: removing a key isn't supported. Raises ValueError when
+        every captured value is None. Signed connection only."""
+        values = {path: value for path, value in capture.values.items() if value is not None}
+        if not values:
+            raise ValueError("the capture holds no values to restore")
+        return await self.apply_config(values, verify=verify)
+
+    @contextlib.asynccontextmanager
+    async def settings_override(
+        self, updates: Dict[str, Any], *, verify: bool = True
+    ) -> AsyncIterator[SettingsCapture]:
+        """Change settings for the length of an ``async with`` block and put
+        them back afterwards. ``updates`` maps dotted config.json paths (each
+        one of :data:`aiopytedapi.config_updates.CAPTURED_PATHS`) to values,
+        built with the functions of :mod:`aiopytedapi.config_updates`; a
+        ValueError is raised before any request for an empty ``updates`` or
+        another path. On entering, the settings are captured and ``updates`` is
+        applied; the block gets the :class:`SettingsCapture`. On leaving, by
+        normal end, exception or cancellation, the captured values of the
+        overridden paths are restored (see :meth:`restore_settings`: a path
+        that was absent is not removed again, and a capture holding only absent
+        paths raises ValueError). A restore failure never hides an exception
+        from the block: it is logged (paths only) and the block's exception
+        propagates; without one, the restore failure propagates. If applying
+        ``updates`` fails, a restore is still tried and the original error
+        propagates. Signed connection only.
+
+        If the process dies inside the block nothing is restored: save
+        ``capture.to_dict()`` first and call :meth:`restore_settings` after a
+        restart. Not tried on hardware."""
+        if not updates:
+            raise ValueError("no settings to override")
+        unknown = [path for path in updates if path not in config_updates.CAPTURED_PATHS]
+        if unknown:
+            raise ValueError(f"not an overridable setting: {', '.join(unknown)}")
+        capture = await self.capture_settings()
+        original = SettingsCapture({path: capture.values[path] for path in updates})
+        try:
+            await self.apply_config(updates, verify=verify)
+        except BaseException:
+            await self._restore_quietly(original, verify)
+            raise
+        try:
+            yield capture
+        except BaseException:
+            await self._restore_quietly(original, verify)
+            raise
+        await self.restore_settings(original, verify=verify)
+
+    async def _restore_quietly(self, capture: SettingsCapture, verify: bool) -> None:
+        """Restore ``capture`` and log a failure (paths and error type only)."""
+        try:
+            await self.restore_settings(capture, verify=verify)
+        except Exception as err:  # noqa: BLE001 - never hide the error being handled
+            _LOGGER.error("Restoring the settings %s failed: %s", ", ".join(capture.values), type(err).__name__)
 
     # ── Commands (signed connection) ────────────────────────────────
 

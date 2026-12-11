@@ -121,3 +121,36 @@ class TestGridSettings:
     def test_mode_lists_match_the_integration(self) -> None:
         assert cu.OPERATION_MODES == ("self_consumption", "backup", "autonomous")
         assert cu.GRID_EXPORT_MODES == ("battery_ok", "pv_only", "never")
+
+
+class TestTouStrategy:
+    def test_written_as_given_without_whitespace(self) -> None:
+        assert cu.tou_strategy_updates("economic") == {"strategy.TOU_mode": "economic"}
+        assert cu.tou_strategy_updates("  balanced\n") == {cu.TOU_STRATEGY_PATH: "balanced"}
+
+    @pytest.mark.parametrize("strategy", ["", "   ", "\t\n", None, 5, b"economic"])
+    def test_invalid(self, strategy: Any) -> None:
+        with pytest.raises(ValueError, match="strategy"):
+            cu.tou_strategy_updates(strategy)
+
+
+class TestSolarCurtailment:
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_bool(self, enabled: bool) -> None:
+        assert cu.solar_curtailment_updates(enabled) == {"site_info.on_grid_solar_curtailment_enabled": enabled}
+
+    @pytest.mark.parametrize("enabled", [0, 1, "true", None])
+    def test_only_a_real_bool(self, enabled: Any) -> None:
+        with pytest.raises(ValueError, match="True or False"):
+            cu.solar_curtailment_updates(enabled)
+
+
+def test_captured_paths_are_the_six_settings() -> None:
+    assert cu.CAPTURED_PATHS == (
+        cu.RESERVE_PATH,
+        cu.MODE_PATH,
+        cu.GRID_CHARGING_PATH,
+        cu.GRID_EXPORT_PATH,
+        cu.TOU_STRATEGY_PATH,
+        cu.SOLAR_CURTAILMENT_PATH,
+    )

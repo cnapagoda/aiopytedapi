@@ -2,6 +2,9 @@
 
 ## 0.4.0 (unreleased)
 
+- **Time-of-use strategy and solar curtailment**: `Powerwall.get_tou_strategy()` / `set_tou_strategy()` (`strategy.TOU_mode`) and `get_solar_curtailment()` / `set_solar_curtailment()` (`site_info.on_grid_solar_curtailment_enabled`, absent means off). The setters go through `apply_config()` and return a `ConfigChange`; signed connection only. The gateway is reported to store any strategy string without checking it. Not tried on hardware.
+- **Capture and restore settings**: `Powerwall.capture_settings()` returns a `SettingsCapture` (raw config values of the reserve, mode, grid charging, grid export, strategy and curtailment; `to_dict()` / `from_dict()` for saving), `restore_settings()` writes it back (absent values are left alone), and `settings_override()` is an async context manager that applies changes and restores the captured values on exit, also after an exception or cancellation. Not tried on hardware.
+
 - **Preview and verify config writes**: `Powerwall.preview_config()` / `TedapiClient.preview_config_update()` show what a config.json write would change without writing; `apply_config()` / `apply_config_update()` write and return a `ConfigChange` (before, requested and read-back values per path, `confirmed`/`unconfirmed`), skip the write when nothing changes and read the config back by default. Existing setters and `write_config()` are unchanged. Not tried on hardware.
 
 ## 0.3.2 (2026-12-09)
