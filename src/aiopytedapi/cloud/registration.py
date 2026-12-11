@@ -10,9 +10,10 @@ window it times out, and registering the same key again reopens it.
 A port of pypowerwall's ``v1r_register`` module (``step4_register_key``,
 ``_poll_key_state``, ``_check_key_state``; MIT, Jason A. Cox), with the
 same request body and the same reading of Tesla's answer. The calls go
-through an :class:`~aiopytedapi.cloud.owner_api.OwnerApi`; give it a Fleet
-API ``base_url`` and token to register through the Fleet API instead, as
-pypowerwall's Fleet API path does.
+through a :class:`~aiopytedapi.cloud.api.CloudApi`, in practice an
+:class:`~aiopytedapi.cloud.owner_api.OwnerApi`. A
+:class:`~aiopytedapi.cloud.fleet_api.FleetApi` is accepted by the types, but
+registering a key through the Fleet API has not been tried against Tesla.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import time
 from typing import Any
 
 from ..keys import KeyInput, RsaKey, rsa_public_key_der
-from .owner_api import OwnerApi
+from .api import CloudApi
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -136,12 +137,12 @@ def _grpc_body(message: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _command(api: OwnerApi, site_id: int, message: dict[str, Any]) -> Any:
+async def _command(api: CloudApi, site_id: int, message: dict[str, Any]) -> Any:
     return await api.request("POST", f"api/1/energy_sites/{int(site_id)}/command", json=_grpc_body(message))
 
 
 async def register_key(
-    api: OwnerApi, site_id: int, public_key: KeyInput | RsaKey, *, description: str = DEFAULT_DESCRIPTION
+    api: CloudApi, site_id: int, public_key: KeyInput | RsaKey, *, description: str = DEFAULT_DESCRIPTION
 ) -> int | None:
     """Ask the site's gateway to trust a key; returns the key's state if
     Tesla's answer reports it (3 when the cloud verified it at once).
@@ -167,13 +168,13 @@ async def register_key(
     return state
 
 
-async def list_authorized_clients(api: OwnerApi, site_id: int) -> Any:
+async def list_authorized_clients(api: CloudApi, site_id: int) -> Any:
     """Tesla's raw answer to ``list_authorized_clients_request`` (the
     gateway's authorized clients and their states)."""
     return await _command(api, site_id, {"list_authorized_clients_request": {}})
 
 
-async def key_state(api: OwnerApi, site_id: int, public_key: KeyInput | RsaKey) -> int | None:
+async def key_state(api: CloudApi, site_id: int, public_key: KeyInput | RsaKey) -> int | None:
     """This key's state in the gateway's authorized-client list, or None when
     it isn't listed."""
     public_der = rsa_public_key_der(public_key)
@@ -181,7 +182,7 @@ async def key_state(api: OwnerApi, site_id: int, public_key: KeyInput | RsaKey) 
 
 
 async def wait_for_key_state(
-    api: OwnerApi,
+    api: CloudApi,
     site_id: int,
     public_key: KeyInput | RsaKey,
     *,

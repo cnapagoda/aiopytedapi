@@ -14,7 +14,7 @@ needs ``httpx[http2]``; the rest of aiopytedapi does not import it::
     login = build_auth_url()
     # ... the user signs in at login.url and pastes the callback URL ...
     token = await exchange_code(client, parse_callback(pasted, login.state), login.code_verifier)
-    api = OwnerApi(client, token, on_token_update=save_somewhere)
+    api = OwnerApi(client, token, on_token_update=save_somewhere)  # or FleetApi, the official API
     site = EnergySiteClient(api)
     await site.set_storm_watch(True)
     state = await register_key(api, (await site.connect()).site_id, rsa_key)
@@ -28,6 +28,7 @@ files. Errors derive from :class:`CloudError`, a
 from __future__ import annotations
 
 from ._http import new_client, open_client, tesla_ssl_context
+from .api import CloudApi, TokenCallback
 from .auth import (
     CLIENT_ID,
     REDIRECT_URI,
@@ -53,6 +54,16 @@ from .exceptions import (
     CloudSiteNotFoundError,
     CloudTokenMissingError,
     CloudTokenRejectedError,
+)
+from .fleet_api import (
+    FLEET_API_BASE_URLS,
+    FLEET_AUTH_TOKEN_URL,
+    FLEET_SCOPES,
+    FleetApi,
+    FleetLoginRequest,
+    build_fleet_auth_url,
+    exchange_fleet_code,
+    refresh_fleet_token,
 )
 from .owner_api import OWNER_API_BASE, EnergySite, OwnerApi
 from .registration import (
@@ -94,6 +105,9 @@ from .token_file import (
 __all__ = [
     "AUTH_FILE",
     "CLIENT_ID",
+    "FLEET_API_BASE_URLS",
+    "FLEET_AUTH_TOKEN_URL",
+    "FLEET_SCOPES",
     "GRID_EXPORT_RULES",
     "HISTORY_KINDS",
     "HISTORY_PERIODS",
@@ -106,6 +120,7 @@ __all__ = [
     "SCOPES",
     "SITE_FILE",
     "SSO_BASE_URL",
+    "CloudApi",
     "CloudAuthError",
     "CloudBusyError",
     "CloudCommandError",
@@ -117,15 +132,20 @@ __all__ = [
     "CloudTokenRejectedError",
     "EnergySite",
     "EnergySiteClient",
+    "FleetApi",
+    "FleetLoginRequest",
     "KeyState",
     "LoginRequest",
     "OwnerApi",
     "OwnerToken",
     "SiteHistory",
+    "TokenCallback",
     "build_auth_url",
+    "build_fleet_auth_url",
     "check_key_state",
     "email_from_token",
     "exchange_code",
+    "exchange_fleet_code",
     "key_state",
     "key_state_name",
     "list_authorized_clients",
@@ -139,6 +159,7 @@ __all__ = [
     "read_site_file_async",
     "read_token_cache",
     "refresh_access_token",
+    "refresh_fleet_token",
     "refresh_session_token",
     "register_key",
     "remove_token",

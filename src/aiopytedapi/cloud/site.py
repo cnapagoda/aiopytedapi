@@ -42,8 +42,8 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Tuple, Union
 
 from .._sync import LazyLock
+from .api import CloudApi, EnergySite
 from .exceptions import CloudCommandError, CloudError, CloudResponseError, CloudSiteNotFoundError
-from .owner_api import EnergySite, OwnerApi
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -185,7 +185,7 @@ class EnergySiteClient:
 
     def __init__(
         self,
-        api: OwnerApi,
+        api: CloudApi,
         *,
         site_id: int | None = None,
         cache_seconds: float = DEFAULT_CACHE_SECONDS,
@@ -206,7 +206,7 @@ class EnergySiteClient:
         self._counter = 0
 
     @property
-    def api(self) -> OwnerApi:
+    def api(self) -> CloudApi:
         return self._api
 
     @property

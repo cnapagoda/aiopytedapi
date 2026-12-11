@@ -66,4 +66,6 @@ under the MIT License:
     SOFTWARE.
 
 Derived material: the Owner API request handling and the session token
-refresh in src/aiopytedapi/cloud (owner_api.py, auth.py).
+refresh in src/aiopytedapi/cloud (owner_api.py, auth.py). The Fleet API region
+URLs, scopes, token requests and sign-in link (fleet_api.py) follow
+pypowerwall's fleetapi module, credited above.

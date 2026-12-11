@@ -249,6 +249,35 @@ await site.set_storm_watch(True)
 state = await register_key(api, (await site.connect()).site_id, key)
 ```
 
+**Fleet API (official).** The Owner API is the Tesla app's own, unofficial API and remains the default. `FleetApi` is a second backend for Tesla's official Fleet API, with the same surface (`request()`, `products()`, `energy_sites()`, token refresh and the same errors) and usable anywhere an `OwnerApi` is: `EnergySiteClient` takes either (both satisfy the `CloudApi` protocol). It needs your own developer application at Tesla (a client ID, and a client secret for the sign-in) and a token with the energy scopes. Registering the application as a partner account (a domain with a public key, once per region) is something you do once on Tesla's side; this library doesn't do it. Not tried against Tesla.
+
+```python
+from aiopytedapi.cloud import (
+    FLEET_API_BASE_URLS,
+    EnergySiteClient,
+    FleetApi,
+    build_fleet_auth_url,
+    exchange_fleet_code,
+    parse_callback,
+)
+
+login = build_fleet_auth_url(CLIENT_ID, REDIRECT_URI)  # the user signs in at login.url
+code = parse_callback(pasted_url, login.state)
+token = await exchange_fleet_code(
+    client,
+    code,
+    client_id=CLIENT_ID,
+    client_secret=CLIENT_SECRET,  # used for this call only, never stored or logged
+    redirect_uri=REDIRECT_URI,
+    audience=FLEET_API_BASE_URLS["eu"],
+)
+api = FleetApi(client, token, client_id=CLIENT_ID, region="eu", on_token_update=save)  # or base_url=...
+site = EnergySiteClient(api)
+await site.set_reserve(30)
+```
+
+`region` is "na" (the default), "eu" or "cn". Registering a key through the Fleet API (`register_key`) is accepted by the types but not tried against Tesla.
+
 **History.** The gateway keeps no history, so energy, backup and charge history come from Tesla's cloud (read-only, cached for 5 minutes; times must be timezone-aware, and the zone defaults to the site's own). Not tried against Tesla:
 
 ```python
