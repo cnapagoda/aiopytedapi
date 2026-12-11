@@ -46,7 +46,21 @@ import functools
 import inspect
 import logging
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar, Union, cast
+from typing import (
+    Any,
+    AsyncContextManager,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+    cast,
+)
 
 import aiohttp
 
@@ -71,6 +85,19 @@ from .local_api_stubs import STUB_ENDPOINTS, stub_endpoint
 from .meters import aggregate_neurio_data, derive_meter_config, has_remote_meter, remote_meter_readings
 from .models import ConfigChange, SettingsCapture
 from .native import NativeApi
+from .recording import (
+    CHANNEL_FOLLOWER,
+    CHANNEL_MAIN,
+    CHANNEL_NATIVE,
+    CHANNEL_NATIVE_WIFI,
+    KIND_DIN,
+    Exchange,
+    Recording,
+    RecordingNativeApi,
+    RecordingTransport,
+    ReplayNativeApi,
+    ReplayTransport,
+)
 from .snapshot import Capabilities, SiteSnapshot
 from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
 from .vitals import build_blocks, build_pw3_vitals, build_vitals, gateway_uptime
@@ -148,6 +175,17 @@ class Powerwall:
     ``/api/meters/aggregates`` are None. A gateway that wants the login
     raises :class:`~aiopytedapi.CustomerLoginRequiredError`."""
 
+    tedapi_mode: str
+    _follower_transport: Optional[Transport]
+    _native: Optional[NativeApi]
+    _native_wifi: Optional[NativeApi]
+    _cache: Dict[str, Tuple[float, Any]]
+    _locks: Dict[str, asyncio.Lock]
+    _native_retry: Dict[str, float]
+    _uptime: Optional[Dict[str, Any]]
+    _git_hash: Optional[str]
+    _recording: Optional[Recording]
+
     def __init__(
         self,
         session: aiohttp.ClientSession,
@@ -163,12 +201,7 @@ class Powerwall:
         cache_seconds: float = 5.0,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        self.host = host
-        self.cache_seconds = cache_seconds
-        self.customer_login = customer_login
-        self._follower_transport: Optional[WifiTransport] = None
-        self._native_wifi: Optional[NativeApi] = None
-        self._native: Optional[NativeApi] = None
+        self._setup(host, cache_seconds, customer_login)
         if not customer_login and password:
             raise ValueError("customer_login=False and a customer password can't be combined")
         transport: Transport
@@ -202,14 +235,82 @@ class Powerwall:
         else:
             raise ValueError("a key (signed connection) or the gateway Wi-Fi password is needed")
         self.client = TedapiClient(transport, din=din or None)
-        self._cache: Dict[str, Tuple[float, Any]] = {}
-        self._locks: Dict[str, asyncio.Lock] = {}
+
+    def _setup(self, host: str, cache_seconds: float, customer_login: bool) -> None:
+        """The state every Powerwall starts with, whether it talks to a
+        gateway or replays a recording."""
+        self.host = host
+        self.cache_seconds = cache_seconds
+        self.customer_login = customer_login
+        self._follower_transport = None
+        self._native_wifi = None
+        self._native = None
+        self._cache = {}
+        self._locks = {}
         self._cooldown_until = 0.0
-        self._native_retry: Dict[str, float] = {}
+        self._native_retry = {}
         self._follower_failures = 0
         self._follower_retry_at = 0.0
-        self._uptime: Optional[Dict[str, Any]] = None
-        self._git_hash: Optional[str] = None
+        self._uptime = None
+        self._git_hash = None
+        self._recording = None
+
+    @classmethod
+    def replay(cls, recording: Recording, *, cache_seconds: float = 5.0) -> Powerwall:
+        """A Powerwall that answers from ``recording`` (see
+        :mod:`aiopytedapi.recording`): no session, no network. It has the
+        connections the recording has channels for, and the recording's
+        ``tedapi_mode``; ``customer_login`` is true when the recording holds
+        classic API exchanges. Writes replay their recorded answers and change
+        nothing."""
+        channels = {exchange.channel for exchange in recording.exchanges}
+        pw = cls.__new__(cls)
+        pw._setup(WIFI_HOST, cache_seconds, CHANNEL_NATIVE in channels or CHANNEL_NATIVE_WIFI in channels)
+        pw.tedapi_mode = recording.mode or MODE_FULL
+        pw.client = TedapiClient(ReplayTransport(recording, CHANNEL_MAIN))
+        if CHANNEL_FOLLOWER in channels:
+            pw._follower_transport = ReplayTransport(recording, CHANNEL_FOLLOWER)
+        if CHANNEL_NATIVE in channels:
+            pw._native = ReplayNativeApi(recording, CHANNEL_NATIVE)
+        if CHANNEL_NATIVE_WIFI in channels:
+            pw._native_wifi = ReplayNativeApi(recording, CHANNEL_NATIVE_WIFI)
+        return pw
+
+    def record(self) -> AsyncContextManager[Recording]:
+        """Record the gateway's answers while the block runs. The block's reads
+        go to the gateway (the cache is cleared first); the answers of the main
+        and follower transports and of the classic API are appended to the
+        yielded :class:`~aiopytedapi.Recording`, which is **not masked**: call
+        ``masked_copy()`` and read the result before sending it anywhere. The
+        original connections are put back when the block ends, also after an
+        error. Raises RuntimeError when already recording."""
+        return self._recording_block()
+
+    @contextlib.asynccontextmanager
+    async def _recording_block(self) -> AsyncIterator[Recording]:
+        if self._recording is not None:
+            raise RuntimeError("already recording")
+        recording = Recording(mode=self.tedapi_mode, library_version=__version__)
+        client = self.client
+        originals = (client.transport, self._follower_transport, self._native, self._native_wifi)
+        if client.din:
+            # Known already (given, or fetched before): no request will ask for it.
+            recording.exchanges.append(Exchange(KIND_DIN, CHANNEL_MAIN, response=client.din))
+        self._recording = recording
+        self._invalidate()
+        self._native_retry.clear()
+        client.transport = RecordingTransport(originals[0], recording, CHANNEL_MAIN)
+        if originals[1] is not None:
+            self._follower_transport = RecordingTransport(originals[1], recording, CHANNEL_FOLLOWER)
+        if originals[2] is not None:
+            self._native = RecordingNativeApi(originals[2], recording, CHANNEL_NATIVE)
+        if originals[3] is not None:
+            self._native_wifi = RecordingNativeApi(originals[3], recording, CHANNEL_NATIVE_WIFI)
+        try:
+            yield recording
+        finally:
+            client.transport, self._follower_transport, self._native, self._native_wifi = originals
+            self._recording = None
 
     # ── Connection ──────────────────────────────────────────────────
 
@@ -224,8 +325,16 @@ class Powerwall:
     @property
     def lan_failed(self) -> bool:
         """True while the signed connection has failed over to the Wi-Fi."""
+        transport = self._failover()
+        return transport is not None and transport.lan_failed
+
+    def _failover(self) -> Optional[FailoverTransport]:
+        """The connection's failover transport, if it has one (also while
+        recording)."""
         transport = self.client.transport
-        return isinstance(transport, FailoverTransport) and transport.lan_failed
+        if isinstance(transport, RecordingTransport):
+            transport = transport.inner
+        return transport if isinstance(transport, FailoverTransport) else None
 
     def _invalidate(self, *keys: str) -> None:
         for key in keys or tuple(self._cache):
@@ -585,7 +694,7 @@ class Powerwall:
             signed=signed,
             follower_readings=not signed or self._follower_transport is not None,
             lifetime_counters=await self.get_native_meters_aggregates(force) is not None,
-            wifi_failover=isinstance(self.client.transport, FailoverTransport),
+            wifi_failover=self._failover() is not None,
         )
 
     async def diagnostics(self) -> Dict[str, Any]:

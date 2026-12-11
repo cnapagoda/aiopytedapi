@@ -102,3 +102,9 @@ class NotAvailableError(TedapiError):
 class UnexpectedResponseError(TedapiError):
     """The gateway's answer could not be decoded, or was not the answer to the
     request that was sent."""
+
+
+class ReplayMissError(TedapiError):
+    """A replayed gateway has no recorded answer for the request (see
+    :mod:`aiopytedapi.recording`). The message names the payload and message
+    type, not the values."""

@@ -15,7 +15,7 @@ under a name not listed here is not masked.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 REDACTED = "**REDACTED**"
 
@@ -147,11 +147,55 @@ class _Masker:
         return data
 
 
+class Redactor:
+    """Masks identifying values consistently across several documents.
+
+    :func:`redact` masks one document. To mask many with one set of
+    placeholders (so the same value gets the same placeholder in all of them),
+    call :meth:`add` and :meth:`collect` for every document first, then
+    :meth:`apply` to each. Nothing can be added once masking has started.
+    """
+
+    def __init__(self, secrets: Iterable[str] = ()) -> None:
+        self._found: List[str] = [secret for secret in secrets if isinstance(secret, str)]
+        self._masker: Optional[_Masker] = None
+
+    def _collecting(self) -> List[str]:
+        if self._masker is not None:
+            raise RuntimeError("secrets can't be added once masking has started")
+        return self._found
+
+    def add(self, *values: str) -> None:
+        """More strings to mask wherever they appear."""
+        self._collecting().extend(value for value in values if isinstance(value, str))
+
+    def collect(self, data: Any) -> None:
+        """Find the identifying strings in ``data`` (see the module text)."""
+        _collect(data, self._collecting())
+
+    def _ready(self) -> _Masker:
+        if self._masker is None:
+            self._masker = _Masker(self._found)
+        return self._masker
+
+    def apply(self, data: Any) -> Any:
+        """A copy of ``data`` with every collected value masked."""
+        return self._ready().apply(data)
+
+    def text(self, value: str) -> str:
+        """``value`` with the collected values inside it masked."""
+        return self._ready().text(value)
+
+    def secret(self, value: Any) -> Any:
+        """The placeholder for a value found under a sensitive name."""
+        return self._ready().secret(value)
+
+
 def redact(data: Any, *, secrets: Iterable[str] = ()) -> Any:
     """A copy of ``data`` with identifying values masked (see the module
     text). ``secrets`` are more strings to mask wherever they appear, such as
     the gateway's DIN or a password. ``data`` is not changed; tuples come
     back as lists."""
-    found: List[str] = [secret for secret in secrets if isinstance(secret, str)]
-    _collect(data, found)
-    return _Masker(found).apply(data)
+    redactor = Redactor(secrets)
+    redactor.collect(data)
+    return redactor.apply(data)

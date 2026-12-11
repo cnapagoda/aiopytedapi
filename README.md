@@ -242,6 +242,26 @@ aiopytedapi diagnostics > powerwall-diagnostics.json
 
 `--key` uses the signed connection, with the customer password from `--password` or `AIOPYTEDAPI_PASSWORD` (else the last 5 characters of the Wi-Fi password). Prefer the environment variables to `--gw-pwd` and `--password`: other users of the machine can see command-line arguments. The exit status is 1 when the gateway can't be read.
 
+## Record and replay
+
+For a site whose hardware can't be tried here (a Powerwall 2, a Gateway 1, a Backup Switch), one command writes the gateway's answers to a file with identifying values masked, and the file can be sent in. The library, and applications built on it, then run against that file as if it were the gateway, in tests and from the command line.
+
+```bash
+aiopytedapi --key tedapi_rsa_private.pem record powerwall-recording.json   # read-only requests; --force overwrites, --unmasked keeps identifiers
+aiopytedapi --replay powerwall-recording.json snapshot                     # also capabilities and diagnostics
+```
+
+```python
+async with powerwall.record() as recording:  # the block's reads go to the gateway
+    await powerwall.snapshot()
+await recording.masked_copy().save_async("recording.json")
+replayed = Powerwall.replay(await Recording.load_async("recording.json"))  # no session, no network
+```
+
+A replay answers each request with its recorded answers in order and repeats the last one, so polling a short recording keeps working; a request with no recorded answer raises `ReplayMissError`. A replayed write replays its recorded answer and changes nothing. `RecordingTransport` and `ReplayTransport` (and `RecordingNativeApi` / `ReplayNativeApi` for the classic API) work with `TedapiClient` directly. Not tried on hardware.
+
+**Read the file before publishing it.** Masking works from key names and from the shape of Tesla's identifiers, so a value the gateway reports under a name the masker doesn't know is not masked. A recording made with `--unmasked` (or not passed through `masked_copy()`) holds the site's DINs, serial numbers, site name, network names and keys: keep it to yourself.
+
 ## Finding the gateway
 
 ```python

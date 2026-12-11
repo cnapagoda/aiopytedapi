@@ -25,6 +25,7 @@ from .exceptions import (
     NotRoutableError,
     NotSupportedError,
     QueryError,
+    ReplayMissError,
     SignedConnectionRequired,
     TedapiError,
     UnexpectedResponseError,
@@ -60,6 +61,14 @@ from .models import (
 from .native import NativeApi
 from .powerwall import Powerwall
 from .queries import QueryRole
+from .recording import (
+    Exchange,
+    Recording,
+    RecordingNativeApi,
+    RecordingTransport,
+    ReplayNativeApi,
+    ReplayTransport,
+)
 from .scan import FoundGateway
 from .snapshot import Capabilities, EnergyCounters, Feature, GridState, SiteSnapshot
 from .transport import WIFI_HOST, SignedTransport, Transport, WifiTransport
@@ -87,6 +96,7 @@ __all__ = [
     "DeviceProgram",
     "DevicePrograms",
     "EnergyCounters",
+    "Exchange",
     "FailoverTransport",
     "Feature",
     "FoundGateway",
@@ -112,6 +122,12 @@ __all__ = [
     "QueryError",
     "QueryRole",
     "RadioDevice",
+    "Recording",
+    "RecordingNativeApi",
+    "RecordingTransport",
+    "ReplayMissError",
+    "ReplayNativeApi",
+    "ReplayTransport",
     "RsaKey",
     "SettingsCapture",
     "SignedConnectionRequired",
