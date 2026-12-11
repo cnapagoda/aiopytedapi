@@ -20,6 +20,7 @@ from aiopytedapi import (
     __version__,
     cli,
 )
+from aiopytedapi.doctor import Check, CheckStatus, DoctorReport
 from aiopytedapi.scan import FoundGateway
 from aiopytedapi.transport import WIFI_HOST
 
@@ -160,7 +161,7 @@ def test_usage(capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_no_command_changes_anything() -> None:
     choices = cli.build_parser()._subparsers._group_actions[0].choices  # type: ignore[union-attr]
-    assert set(choices) == {"scan", "snapshot", "capabilities", "diagnostics", "record"}  # type: ignore[arg-type]
+    assert set(choices) == {"scan", "snapshot", "capabilities", "diagnostics", "record", "doctor"}  # type: ignore[arg-type]
 
 
 def test_python_dash_m_runs_the_same_main() -> None:
@@ -374,3 +375,118 @@ def test_the_replay_environment_passwords_are_not_options(
     monkeypatch.setattr(cli, "Powerwall", Powerwall)
     monkeypatch.setenv(cli.ENV_GW_PWD, "WIFIPASSWORD")
     assert run(capsys, "--replay", str(recorded), "capabilities")["connection"] == "signed"
+
+
+# ── doctor and --din ────────────────────────────────────────────────
+
+
+def report(ok: bool) -> DoctorReport:
+    check = Check("gateway_wifi", CheckStatus.OK if ok else CheckStatus.FAILED, "seen")
+    return DoctorReport((check,), "Use it.", {"host": "192.0.2.10"} if ok else {}, "DIN-1")
+
+
+@pytest.fixture
+def diagnosed(monkeypatch: pytest.MonkeyPatch) -> List[Dict[str, Any]]:
+    calls: List[Dict[str, Any]] = []
+    outcome = {"ok": True}
+
+    async def fake_diagnose(session: Any, host: str, **options: Any) -> DoctorReport:
+        calls.append({"host": host, **options})
+        return report(outcome["ok"])
+
+    monkeypatch.setattr(cli, "diagnose", fake_diagnose)
+    calls.append(outcome)  # the first item switches the outcome: see below
+    return calls
+
+
+def test_doctor_prints_the_report_and_exits_0_when_something_works(
+    capsys: pytest.CaptureFixture[str], diagnosed: List[Dict[str, Any]]
+) -> None:
+    answer = run(capsys, "doctor")
+    assert answer["ok"] is True and answer["recommendation"] == "Use it."
+    assert answer["powerwall_options"] == {"host": "192.0.2.10"}
+    assert answer["checks"] == [{"name": "gateway_wifi", "status": "ok", "detail": "seen", "error": ""}]
+    assert "din" not in answer and StubPowerwall.created == []
+
+
+def test_doctor_shows_the_din_only_when_asked(
+    capsys: pytest.CaptureFixture[str], diagnosed: List[Dict[str, Any]]
+) -> None:
+    assert run(capsys, "doctor", "--show-din")["din"] == "DIN-1"
+
+
+def test_doctor_exits_1_when_nothing_works(capsys: pytest.CaptureFixture[str], diagnosed: List[Dict[str, Any]]) -> None:
+    diagnosed[0]["ok"] = False
+    assert main(["doctor"]) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_doctor_gets_the_connection_options(
+    capsys: pytest.CaptureFixture[str],
+    diagnosed: List[Dict[str, Any]],
+    tmp_path: Path,
+    key: RsaKey,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pem = tmp_path / "key.pem"
+    pem.write_bytes(key.private_pem())
+    monkeypatch.setenv(cli.ENV_GW_PWD, "GWPWD")
+    monkeypatch.setenv(cli.ENV_PASSWORD, "CUSTOMER")
+    argv = ["--host", "192.0.2.10", "--key", str(pem), "--wifi-host", WIFI_HOST, "--din", "DIN-1", "--timeout", "3"]
+    run(capsys, *argv, "doctor")
+    call = diagnosed[1]
+    assert call.pop("key").public_key_der == key.public_key_der
+    assert call == {
+        "host": "192.0.2.10",
+        "gw_pwd": "GWPWD",
+        "password": "CUSTOMER",
+        "wifi_host": WIFI_HOST,
+        "din": "DIN-1",
+        "timeout": 3.0,
+    }
+    run(capsys, "doctor")
+    assert diagnosed[2]["host"] == WIFI_HOST and diagnosed[2]["key"] is None
+
+
+def test_doctor_with_a_missing_key_file_is_an_error(
+    capsys: pytest.CaptureFixture[str], diagnosed: List[Dict[str, Any]], tmp_path: Path
+) -> None:
+    assert main(["--key", str(tmp_path / "missing.pem"), "doctor"]) == 1
+    assert "missing.pem" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["doctor"], ["--din", "DIN-1", "snapshot"]])
+def test_replay_does_not_combine_with_doctor_or_din(capsys: pytest.CaptureFixture[str], argv: List[str]) -> None:
+    with pytest.raises(SystemExit) as usage:
+        main(["--replay", "site.json", *argv])
+    assert usage.value.code == 2 and "--replay can't be used with" in capsys.readouterr().err
+
+
+def test_din_with_a_key_and_no_password_runs_without_the_login(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, key: RsaKey
+) -> None:
+    pem = tmp_path / "key.pem"
+    pem.write_bytes(key.private_pem())
+    run(capsys, "--key", str(pem), "--din", "DIN-1", "snapshot")
+    (pw,) = StubPowerwall.created
+    assert (pw.options["din"], pw.options["customer_login"]) == ("DIN-1", False)
+
+
+def test_din_with_a_password_keeps_the_login(capsys: pytest.CaptureFixture[str], tmp_path: Path, key: RsaKey) -> None:
+    pem = tmp_path / "key.pem"
+    pem.write_bytes(key.private_pem())
+    run(capsys, "--key", str(pem), "--din", "DIN-1", "--password", "PW", "snapshot")
+    (pw,) = StubPowerwall.created
+    assert (pw.options["din"], pw.options["customer_login"], pw.options["password"]) == ("DIN-1", True, "PW")
+
+
+def test_din_without_a_key_keeps_the_login(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "--gw-pwd", "GW", "--din", "DIN-1", "snapshot")
+    (pw,) = StubPowerwall.created
+    assert (pw.options["din"], pw.options["customer_login"]) == ("DIN-1", True)
+
+
+def test_without_din_the_powerwall_is_built_as_before(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "--gw-pwd", "GW", "snapshot")
+    (pw,) = StubPowerwall.created
+    assert "din" not in pw.options and "customer_login" not in pw.options

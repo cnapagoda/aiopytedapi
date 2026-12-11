@@ -12,6 +12,7 @@ side (sign-in, Owner API) is in :mod:`aiopytedapi.cloud`, an optional extra.
 from __future__ import annotations
 
 from .client import NOT_IMPLEMENTED, TedapiClient
+from .doctor import Check, CheckStatus, DoctorReport, diagnose
 from .exceptions import (
     CustomerLoginRequiredError,
     GatewayAuthError,
@@ -90,11 +91,14 @@ __all__ = [
     "CalibrationDelayStatus",
     "Capabilities",
     "CellularInfo",
+    "Check",
+    "CheckStatus",
     "ConfigChange",
     "ConfigValueChange",
     "CustomerLoginRequiredError",
     "DeviceProgram",
     "DevicePrograms",
+    "DoctorReport",
     "EnergyCounters",
     "Exchange",
     "FailoverTransport",
@@ -145,6 +149,7 @@ __all__ = [
     "WifiNetwork",
     "WifiTransport",
     "__version__",
+    "diagnose",
     "fingerprint",
     "public_key_bytes",
     "rsa_public_key_der",

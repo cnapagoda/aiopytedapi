@@ -231,6 +231,32 @@ Unless Tesla verifies the key at once (`register_key` returns 3), approve it wit
 
 Installing the package adds an `aiopytedapi` command (also `python -m aiopytedapi`) for scripts and for tools that aren't written in Python. It only reads: no command changes a setting. Answers are JSON.
 
+### Which set-up works: doctor
+
+`doctor` tries each piece of a set-up once, one after another and read-only (the customer login, the DIN, one config.json read for each connection, one classic API read), and says which set-up works and what to pass to `Powerwall(...)`. It exits 0 when at least one way to read the gateway works, else 1. It was not tried on hardware.
+
+```bash
+export AIOPYTEDAPI_GW_PWD=...
+aiopytedapi --host 192.168.1.50 --key tedapi_rsa_private.pem --wifi-host 192.168.91.1 doctor
+```
+
+```json
+{
+  "checks": [
+    {"detail": "the gateway answers over HTTPS (HTTP 200)", "error": "", "name": "reachable", "status": "ok"},
+    {"detail": "the gateway accepts the customer login with the last 5 characters of the gateway Wi-Fi password", "error": "", "name": "customer_login", "status": "ok"},
+    {"detail": "this gateway insists on the customer login: the key alone is refused", "error": "CustomerLoginRequiredError", "name": "signed_without_login", "status": "failed"}
+  ],
+  "ok": true,
+  "powerwall_options": {"customer_login": true, "gw_pwd": true, "host": "192.168.1.50", "key": true},
+  "recommendation": "Use the signed connection with the customer login: Powerwall(session, host, key=key, password=...)."
+}
+```
+
+(The example shows three of the eight checks.) `powerwall_options` shows secrets and the DIN as `true`, meaning "pass yours". The answer holds no secret and leaves out the DIN unless `--show-din` is given. In Python: `await aiopytedapi.diagnose(session, host, key=key, gw_pwd=...)` returns a `DoctorReport`.
+
+`--din` gives the gateway's DIN. With `--key` and no customer password, the other commands then use the signed connection without the customer login (`Powerwall(..., din=..., customer_login=False)`).
+
 ```bash
 aiopytedapi scan 192.168.1.0/24
 export AIOPYTEDAPI_GW_PWD=...                 # the gateway Wi-Fi password
