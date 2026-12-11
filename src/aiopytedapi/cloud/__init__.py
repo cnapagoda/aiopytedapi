@@ -68,7 +68,13 @@ from .registration import (
     register_key,
     wait_for_key_state,
 )
-from .site import GRID_EXPORT_RULES, EnergySiteClient
+from .site import (
+    GRID_EXPORT_RULES,
+    HISTORY_KINDS,
+    HISTORY_PERIODS,
+    EnergySiteClient,
+    SiteHistory,
+)
 from .token_file import (
     AUTH_FILE,
     SITE_FILE,
@@ -89,6 +95,8 @@ __all__ = [
     "AUTH_FILE",
     "CLIENT_ID",
     "GRID_EXPORT_RULES",
+    "HISTORY_KINDS",
+    "HISTORY_PERIODS",
     "KEY_PENDING",
     "KEY_REMOVED",
     "KEY_TIMEOUT",
@@ -113,6 +121,7 @@ __all__ = [
     "LoginRequest",
     "OwnerApi",
     "OwnerToken",
+    "SiteHistory",
     "build_auth_url",
     "check_key_state",
     "email_from_token",

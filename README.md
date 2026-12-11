@@ -249,6 +249,15 @@ await site.set_storm_watch(True)
 state = await register_key(api, (await site.connect()).site_id, key)
 ```
 
+**History.** The gateway keeps no history, so energy, backup and charge history come from Tesla's cloud (read-only, cached for 5 minutes; times must be timezone-aware, and the zone defaults to the site's own). Not tried against Tesla:
+
+```python
+day = await site.get_history("energy", "day")  # kinds: HISTORY_KINDS, periods: HISTORY_PERIODS
+print(day.total("solar_energy_exported"), len(day.series))
+month = await site.get_history("backup", "month")  # outages and backup events
+sessions = await site.get_charge_sessions(start, end)  # Wall Connector charge sessions
+```
+
 Unless Tesla verifies the key at once (`register_key` returns 3), approve it within about 10 minutes: switch a Powerwall 3's On/Off switch off and back on. `wait_for_key_state()` asks Tesla until the key is verified, times out or is removed. `aiopytedapi.cloud.token_file` reads and writes pypowerwall's `.pypowerwall.auth` and `.pypowerwall.site` files. Its functions have `*_async` twins (`load_token_async()`, `save_token_async()`, `remove_token_async()`, `read_site_file_async()`, `write_site_file_async()`) that do the file work in a worker thread. `on_token_update` may be a plain or an async function; it runs on the event loop, so save the token from an async one that awaits `save_token_async()`.
 
 ## Command line
