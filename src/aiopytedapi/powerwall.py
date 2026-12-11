@@ -46,7 +46,7 @@ import functools
 import inspect
 import logging
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union, cast
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar, Union, cast
 
 import aiohttp
 
@@ -787,6 +787,12 @@ class Powerwall:
     async def get_backup_events(self) -> Dict[str, Any]:
         """``{"manual_backup": {...} | None, "backup_events": [...]}``."""
         return (await self.client.get_backup_events()).to_dict(time.time())
+
+    async def get_device_programs(self, device_ids: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+        """``{"active": [...], "inactive": [...]}``: the load programs of the
+        controllable devices (Backup Switch, smart breakers). ``device_ids``
+        limits the answer; None asks for every device."""
+        return (await self.client.get_device_programs(device_ids)).to_dict()
 
     async def schedule_max_backup(self, duration_seconds: int = 7200) -> bool:
         """Hold the battery full for ``duration_seconds`` (at least 60)."""

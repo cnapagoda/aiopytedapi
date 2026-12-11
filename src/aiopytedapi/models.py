@@ -591,6 +591,125 @@ class BackupEvents:
         }
 
 
+# ── Controllable device programs (Backup Switch, smart breakers) ─────
+
+
+def lower_enum_name(enum_type: EnumTypeWrapper, value: int, prefix: str) -> str:
+    """The lower-case name of a protobuf enum value without ``prefix``, or
+    ``"unknown_<value>"`` for a number this schema doesn't define."""
+    try:
+        name = enum_type.Name(value)
+    except ValueError:
+        return f"unknown_{value}"
+    return (name[len(prefix) :] if name.startswith(prefix) else name).lower()
+
+
+def _boundary_condition(enum_type: EnumTypeWrapper, value: int, prefix: str) -> Optional[str]:
+    """A boundary condition's name, or None when it is not set (0 is the
+    schema's INVALID, which is also the default)."""
+    return lower_enum_name(enum_type, value, prefix) if value else None
+
+
+@dataclass(frozen=True)
+class ProgramBoundary:
+    """One edge of a program's schedule. The schema lets a boundary carry any
+    of these conditions side by side; a condition the gateway left out is
+    None. ``timestamp`` is whole seconds since the epoch."""
+
+    static_condition: Optional[str] = None
+    timestamp: Optional[int] = None
+    islanding_state: Optional[str] = None
+    state_of_energy: Optional[str] = None
+
+    @classmethod
+    def from_proto(cls, message: pb.ControllableDeviceProgram_Schedule_Boundary) -> ProgramBoundary:
+        boundary = pb.ControllableDeviceProgram_Schedule_Boundary
+        return cls(
+            static_condition=_boundary_condition(
+                boundary.StaticCondition, message.static_condition, "STATIC_CONDITION_"
+            ),
+            timestamp=message.timestamp.seconds if message.HasField("timestamp") else None,
+            islanding_state=_boundary_condition(boundary.IslandingState, message.islanding_state, "ISLANDING_STATE_"),
+            state_of_energy=_boundary_condition(boundary.StateOfEnergy, message.state_of_energy, "STATE_OF_ENERGY_"),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "static_condition": self.static_condition,
+            "timestamp": self.timestamp,
+            "islanding_state": self.islanding_state,
+            "state_of_energy": self.state_of_energy,
+        }
+
+
+@dataclass(frozen=True)
+class DeviceProgram:
+    """One load program of a controllable device. ``priority`` and
+    ``contactor_state`` are the schema's enum names in lower case without
+    their common prefix (``"customer_override"``, ``"closed"``), or
+    ``"unknown_<n>"`` for a number the schema doesn't define. A schedule
+    boundary the gateway left out is None."""
+
+    device_id: str
+    priority: str
+    contactor_state: str
+    start: Optional[ProgramBoundary] = None
+    end: Optional[ProgramBoundary] = None
+    expiry: Optional[ProgramBoundary] = None
+
+    @classmethod
+    def from_proto(cls, message: pb.ControllableDeviceProgram) -> DeviceProgram:
+        schedule = message.schedule
+
+        def boundary(name: str) -> Optional[ProgramBoundary]:
+            return ProgramBoundary.from_proto(getattr(schedule, name)) if schedule.HasField(name) else None
+
+        return cls(
+            device_id=message.key.device_id,
+            priority=lower_enum_name(pb.ControllableDeviceProgram_Key.Priority, message.key.priority, "PRIORITY_"),
+            contactor_state=lower_enum_name(
+                pb.ControllableDeviceProgram_Settings.ContactorState,
+                message.settings.contactor_state,
+                "CONTACTOR_STATE_",
+            ),
+            start=boundary("start"),
+            end=boundary("end"),
+            expiry=boundary("expiry"),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "device_id": self.device_id,
+            "priority": self.priority,
+            "contactor_state": self.contactor_state,
+            "start": None if self.start is None else self.start.to_dict(),
+            "end": None if self.end is None else self.end.to_dict(),
+            "expiry": None if self.expiry is None else self.expiry.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
+class DevicePrograms:
+    """The gateway's active and inactive controllable device programs.
+    Read-only; signed connection."""
+
+    active: Tuple[DeviceProgram, ...] = ()
+    inactive: Tuple[DeviceProgram, ...] = ()
+
+    @classmethod
+    def from_proto(cls, message: pb.TEGAPIGetControllableDeviceProgramsResponse) -> DevicePrograms:
+        return cls(
+            active=tuple(DeviceProgram.from_proto(program) for program in message.active_programs),
+            inactive=tuple(DeviceProgram.from_proto(program) for program in message.inactive_programs),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "active": [program.to_dict() for program in self.active],
+            "inactive": [program.to_dict() for program in self.inactive],
+        }
+
+
 # ── Island mode (off-grid) and battery dispatch ──────────────────────
 
 #: Island mode: open the grid contactor (go off-grid), with force.

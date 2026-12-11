@@ -15,6 +15,7 @@ from aiopytedapi import (
     ConfigValueChange,
     GatewayRejectedError,
     NotSupportedError,
+    ProgramBoundary,
     RsaKey,
     SignedConnectionRequired,
     TedapiClient,
@@ -579,3 +580,132 @@ def test_config_change_to_dict() -> None:
         "unconfirmed": ["a.b"],
         "confirmed": False,
     }
+
+
+# ── Controllable device programs ────────────────────────────────────
+
+
+def _program(reply, device_id, priority, contactor, **boundaries):  # type: ignore[no-untyped-def]
+    program = reply.active_programs.add() if priority is not None else reply.inactive_programs.add()
+    program.key.device_id = device_id
+    program.key.priority = priority if priority is not None else 5000
+    program.settings.contactor_state = contactor
+    for name, values in boundaries.items():
+        boundary = getattr(program.schedule, name)
+        boundary.SetInParent()
+        for field, value in values.items():
+            if field == "timestamp":
+                boundary.timestamp.seconds = value
+            else:
+                setattr(boundary, field, value)
+    return program
+
+
+async def test_device_programs_request_ids() -> None:
+    transport = FakeTransport(
+        answer_with(lambda e: e.teg.get_controllable_device_programs_response.SetInParent()),
+        answer_with(lambda e: e.teg.get_controllable_device_programs_response.SetInParent()),
+        answer_with(lambda e: e.teg.get_controllable_device_programs_response.SetInParent()),
+    )
+    client = TedapiClient(transport)
+    await client.get_device_programs(["a", "b"])
+    await client.get_device_programs()
+    await client.get_device_programs([])
+    first, second, third = transport.sent
+    assert first.WhichOneof("payload") == "teg"
+    assert first.teg.WhichOneof("message") == "get_controllable_device_programs_request"
+    assert list(first.teg.get_controllable_device_programs_request.device_ids) == ["a", "b"]
+    for envelope in (second, third):
+        assert envelope.teg.WhichOneof("message") == "get_controllable_device_programs_request"
+        assert list(envelope.teg.get_controllable_device_programs_request.device_ids) == []
+    assert first.deliveryChannel == pb.DELIVERY_CHANNEL_HERMES_COMMAND
+
+
+async def test_device_programs_reply() -> None:
+    def build(envelope: pb.MessageEnvelope) -> None:
+        reply = envelope.teg.get_controllable_device_programs_response
+        _program(reply, "dev1", 20000, 2, start={"static_condition": 1}, expiry={"timestamp": 1700000000})
+        _program(reply, "dev2", 12345, 7, end={"islanding_state": 2, "state_of_energy": 1})
+        _program(reply, "dev3", None, 1, start={})
+
+    programs = await TedapiClient(FakeTransport(answer_with(build))).get_device_programs()
+    assert [p.device_id for p in programs.active] == ["dev1", "dev2"]
+    assert [p.device_id for p in programs.inactive] == ["dev3"]
+    one, two = programs.active
+    assert (one.priority, one.contactor_state) == ("customer_override", "closed")
+    assert one.start == ProgramBoundary(static_condition="always")
+    assert one.end is None
+    assert one.expiry == ProgramBoundary(timestamp=1700000000)
+    assert (two.priority, two.contactor_state) == ("unknown_12345", "unknown_7")
+    assert two.end == ProgramBoundary(islanding_state="off_grid", state_of_energy="above_backup_reserve")
+    assert two.start is None
+    # A boundary present but empty is not the same as one left out; a zero
+    # timestamp is a value, not an absence.
+    assert programs.inactive[0].start == ProgramBoundary()
+    assert programs.inactive[0].priority == "customer_default"
+
+
+async def test_device_programs_empty() -> None:
+    answer = answer_with(lambda e: e.teg.get_controllable_device_programs_response.SetInParent())
+    programs = await TedapiClient(FakeTransport(answer)).get_device_programs()
+    assert programs.active == () and programs.inactive == ()
+
+
+async def test_device_programs_zero_timestamp() -> None:
+    def build(envelope: pb.MessageEnvelope) -> None:
+        reply = envelope.teg.get_controllable_device_programs_response
+        program = _program(reply, "d", 5000, 1)
+        program.schedule.start.timestamp.SetInParent()
+
+    programs = await TedapiClient(FakeTransport(answer_with(build))).get_device_programs(["d"])
+    assert programs.active[0].start == ProgramBoundary(timestamp=0)
+
+
+async def test_device_programs_to_dict() -> None:
+    def build(envelope: pb.MessageEnvelope) -> None:
+        reply = envelope.teg.get_controllable_device_programs_response
+        _program(reply, "d", 10000, 1, start={"static_condition": 2, "timestamp": 5})
+
+    programs = await TedapiClient(FakeTransport(answer_with(build))).get_device_programs()
+    assert programs.to_dict() == {
+        "active": [
+            {
+                "device_id": "d",
+                "priority": "customer_automatic",
+                "contactor_state": "open",
+                "start": {
+                    "static_condition": "never",
+                    "timestamp": 5,
+                    "islanding_state": None,
+                    "state_of_energy": None,
+                },
+                "end": None,
+                "expiry": None,
+            }
+        ],
+        "inactive": [],
+    }
+
+
+async def test_device_programs_guards() -> None:
+    transport = FakeTransport()
+    with pytest.raises(ValueError, match="not a string"):
+        await TedapiClient(transport).get_device_programs("abc")  # type: ignore[arg-type]
+    assert transport.sent == []
+    unsigned = FakeTransport(signed=False)
+    with pytest.raises(SignedConnectionRequired):
+        await TedapiClient(unsigned).get_device_programs()
+    assert unsigned.sent == []
+
+
+async def test_device_programs_wrong_answer() -> None:
+    transport = FakeTransport(answer_with(lambda e: e.teg.dispatch_battery_power_response.SetInParent()))
+    with pytest.raises(UnexpectedResponseError):
+        await TedapiClient(transport).get_device_programs()
+
+
+async def test_device_programs_not_implemented() -> None:
+    answer = pb.MessageEnvelope()
+    answer.ParseFromString(bytes.fromhex("22170a150a13080c120f6e6f7420696d706c656d656e746564"))
+    with pytest.raises(NotSupportedError):
+        await TedapiClient(FakeTransport(answer)).get_device_programs()

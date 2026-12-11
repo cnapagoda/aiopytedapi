@@ -105,6 +105,7 @@ _READS = {
     ("filestore", "readFileRequest"),
     ("teg", "get_backup_events_request"),
     ("teg", "get_delay_battery_calibration_status_request"),
+    ("teg", "get_controllable_device_programs_request"),
 }
 
 

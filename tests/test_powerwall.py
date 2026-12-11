@@ -29,7 +29,14 @@ from aiopytedapi import (
 from aiopytedapi import powerwall as pwmod
 from aiopytedapi._proto import tedapi_pb2 as pb
 from aiopytedapi.failover import FailoverTransport
-from aiopytedapi.models import BackupEvents, ConfigChange, ConfigValueChange, IslandModeResult, SettingsCapture
+from aiopytedapi.models import (
+    BackupEvents,
+    ConfigChange,
+    ConfigValueChange,
+    DevicePrograms,
+    IslandModeResult,
+    SettingsCapture,
+)
 from aiopytedapi.powerwall import MODE_FULL, MODE_V1R, Powerwall
 from aiopytedapi.transport import Transport
 from aiopytedapi.vitals import build_pw3_vitals
@@ -140,6 +147,13 @@ class StubClient:
     async def get_backup_events(self) -> BackupEvents:
         self._check("get_backup_events")
         return BackupEvents.from_proto(pb.TEGAPIGetBackupEventsResponse())
+
+    async def get_device_programs(self, device_ids: Any = None) -> DevicePrograms:
+        self._check("get_device_programs")
+        self.commands.append(("programs", device_ids))
+        reply = pb.TEGAPIGetControllableDeviceProgramsResponse()
+        reply.inactive_programs.add().key.device_id = "d1"
+        return DevicePrograms.from_proto(reply)
 
     async def schedule_max_backup(self, duration_seconds: int) -> None:
         self._check("schedule_max_backup")
@@ -1074,3 +1088,12 @@ async def test_settings_override_passes_verify_on_both_writes(pws: Powerwall) ->
     async with pws.settings_override(pwmod.config_updates.mode_updates("backup"), verify=False):
         pass
     assert [e["verify"] for e in client.written] == [False, False]
+
+
+async def test_device_programs(pw2: Powerwall) -> None:
+    client: StubClient = pw2.client  # type: ignore[assignment]
+    answer = await pw2.get_device_programs(["d1"])
+    assert client.commands == [("programs", ["d1"])]
+    assert answer["active"] == []
+    assert answer["inactive"][0]["device_id"] == "d1"
+    assert answer["inactive"][0]["priority"] == "invalid"

@@ -19,7 +19,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Mapping, Optional, Tuple, cast
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 import aiohttp
 
@@ -50,6 +50,7 @@ from .models import (
     CellularInfo,
     ConfigChange,
     ConfigValueChange,
+    DevicePrograms,
     IslandModeResult,
     NetworkStatus,
     Number,
@@ -390,6 +391,29 @@ class TedapiClient:
             await self._send(envelope), "teg", "get_backup_events_response", "reading the backup events"
         )
         return BackupEvents.from_proto(reply)
+
+    async def get_device_programs(self, device_ids: Optional[Sequence[str]] = None) -> DevicePrograms:
+        """The load programs of the gateway's controllable devices (Backup
+        Switch, smart breakers), active and inactive. ``device_ids`` limits the
+        answer to those devices; None or empty asks for every device.
+        Read-only; signed connection only.
+
+        Raises ValueError for a bare string (pass a list), and NotSupportedError
+        for firmware that doesn't implement the request."""
+        if isinstance(device_ids, str):
+            raise ValueError("device_ids must be a list of device ids, not a string")
+        self._require_signed("reading the device programs")
+        envelope = self._command_envelope()
+        request = envelope.teg.get_controllable_device_programs_request
+        request.SetInParent()
+        request.device_ids.extend(device_ids or ())
+        reply = self._reply(
+            await self._send(envelope),
+            "teg",
+            "get_controllable_device_programs_response",
+            "reading the device programs",
+        )
+        return DevicePrograms.from_proto(reply)
 
     async def cancel_max_backup(self) -> None:
         """Cancel the manual backup event. Signed connection only."""

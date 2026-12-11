@@ -84,6 +84,10 @@ def test_backoff_and_commands() -> None:
     config_read.deliveryChannel = pb.DELIVERY_CHANNEL_HERMES_COMMAND
     config_read.filestore.readFileRequest.name = "config.json"
     assert not is_command(config_read)
+    programs = pb.MessageEnvelope()
+    programs.deliveryChannel = pb.DELIVERY_CHANNEL_HERMES_COMMAND
+    programs.teg.get_controllable_device_programs_request.SetInParent()
+    assert not is_command(programs)
     empty = pb.MessageEnvelope()
     empty.deliveryChannel = pb.DELIVERY_CHANNEL_HERMES_COMMAND
     assert not is_command(empty)

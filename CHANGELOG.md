@@ -2,6 +2,7 @@
 
 ## 0.4.0 (unreleased)
 
+- **Controllable device programs**: `TedapiClient.get_device_programs()` / `Powerwall.get_device_programs()` read the load programs of the gateway's controllable devices (Backup Switch, smart breakers), active and inactive, optionally limited to some device ids. Read-only; signed connection only. Not tried on hardware.
 - **Time-of-use strategy and solar curtailment**: `Powerwall.get_tou_strategy()` / `set_tou_strategy()` (`strategy.TOU_mode`) and `get_solar_curtailment()` / `set_solar_curtailment()` (`site_info.on_grid_solar_curtailment_enabled`, absent means off). The setters go through `apply_config()` and return a `ConfigChange`; signed connection only. The gateway is reported to store any strategy string without checking it. Not tried on hardware.
 - **Capture and restore settings**: `Powerwall.capture_settings()` returns a `SettingsCapture` (raw config values of the reserve, mode, grid charging, grid export, strategy and curtailment; `to_dict()` / `from_dict()` for saving), `restore_settings()` writes it back (absent values are left alone), and `settings_override()` is an async context manager that applies changes and restores the captured values on exit, also after an exception or cancellation. Not tried on hardware.
 
