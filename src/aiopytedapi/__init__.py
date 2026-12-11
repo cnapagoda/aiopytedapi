@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from .client import NOT_IMPLEMENTED, TedapiClient
 from .doctor import Check, CheckStatus, DoctorReport, diagnose
+from .events import EventType, SiteEvent, SiteWatcher, compare_snapshots
 from .exceptions import (
     CustomerLoginRequiredError,
     GatewayAuthError,
@@ -100,6 +101,7 @@ __all__ = [
     "DevicePrograms",
     "DoctorReport",
     "EnergyCounters",
+    "EventType",
     "Exchange",
     "FailoverTransport",
     "Feature",
@@ -136,8 +138,10 @@ __all__ = [
     "SettingsCapture",
     "SignedConnectionRequired",
     "SignedTransport",
+    "SiteEvent",
     "SiteLimits",
     "SiteSnapshot",
+    "SiteWatcher",
     "SystemInfo",
     "TedapiClient",
     "TedapiError",
@@ -149,6 +153,7 @@ __all__ = [
     "WifiNetwork",
     "WifiTransport",
     "__version__",
+    "compare_snapshots",
     "diagnose",
     "fingerprint",
     "public_key_bytes",

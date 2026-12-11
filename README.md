@@ -152,6 +152,30 @@ report = await powerwall.diagnostics()  # for a support request, identifiers mas
 - **`Capabilities`**: the connection (`"signed"` or `"gateway_wifi"`), `can_control`, `powerwall3`, `battery_count` and a set of `Feature`s. It reflects the connection and the hardware; a firmware can still refuse a listed feature with `NotSupportedError`. Nothing is sent to the gateway to try a feature.
 - **`diagnostics()`**: the snapshot, capabilities, firmware, config.json and status, with serial numbers, DINs, the site name, passwords and network identifiers replaced by numbered placeholders, so a dump still shows which device is which. `aiopytedapi.diagnostics.redact()` does the same for any gateway data. Masking goes by key names and the shape of Tesla's identifiers: read a dump before you publish it.
 
+### Change events
+
+Applications that poll the gateway can have the library work out what changed. Event types: `grid_state_changed`, `alert_raised`, `alert_cleared`, `firmware_changed`, `mode_changed`, `reserve_changed`, `grid_charging_changed`, `grid_export_changed`, `connection_path_changed` (home network or Wi-Fi failover), `gateway_unreachable` and `gateway_reachable`. A value that is unknown on either side (a failed or partial read, alerts that weren't read) never makes an event. Not tried on hardware.
+
+```python
+from aiopytedapi import compare_snapshots
+
+# In your own polling loop: pure, no I/O.
+new = await powerwall.snapshot()
+for event in compare_snapshots(previous, new):
+    print(event.type.value, event.before, event.after)
+previous = new
+
+# Or let the library poll (every 10 s by default, at least cache_seconds).
+stream = powerwall.watch().events()
+try:
+    async for event in stream:
+        print(event.to_dict())
+finally:
+    await stream.aclose()  # removes the watcher's listener and stops polling
+```
+
+`powerwall.watch()` returns a `SiteWatcher` that also takes listeners (`add_listener()`, sync or async) and runs as a task (`await watcher.run()`). The first poll only sets the baseline; `gateway_unreachable` follows 3 failed polls in a row (`unreachable_after`).
+
 ## TedapiClient
 
 ```python

@@ -67,6 +67,7 @@ import aiohttp
 from . import config_updates, models, readings
 from .client import TedapiClient
 from .diagnostics import redact
+from .events import SiteWatcher
 from .exceptions import GatewayBusyError, TedapiError
 from .failover import FailoverTransport, backoff
 from .keys import RsaKey
@@ -682,6 +683,12 @@ class Powerwall:
             firmware=_lookup(await self.get_firmware(force), ("system", "version", "text")),
             native_aggregates=await self.get_native_meters_aggregates(force),
         )
+
+    def watch(self, *, interval: float = 10.0, alerts: bool = True) -> SiteWatcher:
+        """A :class:`~aiopytedapi.SiteWatcher` that polls this Powerwall
+        every ``interval`` seconds and reports what changed. ``interval`` must
+        be at least ``cache_seconds`` (ValueError otherwise)."""
+        return SiteWatcher(self, interval=interval, alerts=alerts)
 
     @_one_fetch_per_call
     async def capabilities(self, force: bool = False) -> Capabilities:
