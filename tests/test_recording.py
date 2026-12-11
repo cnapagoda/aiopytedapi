@@ -520,6 +520,11 @@ def test_error_details_are_rebuilt_and_unknown_names_become_tedapi_error() -> No
     assert isinstance(fault, MessageFaultError) and fault.fault == "MESSAGEFAULT_ERROR_TIMEOUT"
     rejected = replayed_error({"type": "GatewayRejectedError", "message": "something"})
     assert isinstance(rejected, GatewayRejectedError) and rejected.code == 0 and rejected.message == "something"
+    as_recorded = replayed_error({"type": "NotSupportedError", "message": str(GatewayRejectedError(12, "not impl"))})
+    assert isinstance(as_recorded, GatewayRejectedError)
+    assert (as_recorded.code, as_recorded.message) == (12, "not impl")
+    bare = replayed_error({"type": "GatewayRejectedError", "message": str(GatewayRejectedError(7, ""))})
+    assert isinstance(bare, GatewayRejectedError) and (bare.code, bare.message) == (7, "")
     query = replayed_error({"type": "QueryError", "message": "refused"})
     assert isinstance(query, QueryError) and query.errors == []
 
@@ -859,3 +864,31 @@ def test_text_that_only_looks_like_json_is_masked_as_text() -> None:
     recording = Recording(exchanges=[Exchange("send", "main", request={}, response=envelope_to_dict(envelope))])
     data = recording.masked_copy().exchanges[0].response["graphql"]["query_response"]["data"]
     assert data.startswith("{not json ") and "TG12000000002Z" not in data
+
+
+def test_masking_zeroes_numbers_under_identifying_names_and_masks_device_ids() -> None:
+    status = pb.MessageEnvelope()
+    wifi = status.common.get_networking_status_response.wifi
+    wifi.ipv4_config.address = 0xC0A80132
+    wifi.ipv4_config.subnet_mask = 0xFFFFFF00
+    programs = pb.MessageEnvelope()
+    programs.teg.get_controllable_device_programs_response.active_programs.add().key.device_id = "SWITCH-SN-0042"
+    asked = pb.MessageEnvelope()
+    asked.teg.get_controllable_device_programs_request.device_ids.append("SWITCH-SN-0042")
+    recording = Recording(
+        mode="v1r",
+        exchanges=[
+            Exchange("send", "main", request=envelope_to_dict(pb.MessageEnvelope()), response=envelope_to_dict(status)),
+            Exchange("send", "main", request=envelope_to_dict(asked), response=envelope_to_dict(programs)),
+        ],
+    )
+    assert "SWITCH-SN-0042" in everything(recording) and str(0xC0A80132) in everything(recording)
+    masked = recording.masked_copy()
+    text = everything(masked)
+    assert "SWITCH-SN-0042" not in text and str(0xC0A80132) not in text
+    config = envelope_from_dict(masked.exchanges[0].response).common.get_networking_status_response.wifi.ipv4_config
+    assert config.address == 0 and config.subnet_mask == 0xFFFFFF00  # only the identifying number
+    # The request and the answer name the device by the same placeholder, so a replay still matches.
+    sent = envelope_from_dict(masked.exchanges[1].request).teg.get_controllable_device_programs_request.device_ids[0]
+    reply = envelope_from_dict(masked.exchanges[1].response).teg.get_controllable_device_programs_response
+    assert sent == reply.active_programs[0].key.device_id != "SWITCH-SN-0042"

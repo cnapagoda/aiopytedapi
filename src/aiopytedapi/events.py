@@ -175,8 +175,10 @@ class SiteWatcher:
     def add_listener(self, listener: Callable[[SiteEvent], Any]) -> Callable[[], None]:
         """Call ``listener(event)`` for each event, in the order listeners
         were added. A listener may be a coroutine function (it is awaited). A
-        listener that raises is logged and doesn't stop the others. Returns a
-        function that removes the listener (calling it again does nothing)."""
+        listener that raises is logged and doesn't stop the others. Listeners
+        run before :meth:`poll` returns: one that calls :meth:`poll` itself
+        would wait forever. Returns a function that removes the listener
+        (calling it again does nothing)."""
         self._listeners.append(listener)
 
         def remove() -> None:

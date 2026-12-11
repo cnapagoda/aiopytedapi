@@ -112,7 +112,7 @@ async with pw.settings_override(updates) as capture:
     ...
 ```
 
-`capture_settings()` returns a `SettingsCapture` of the raw config values (reserve, mode, grid charging, grid export, time-of-use strategy, solar curtailment); `restore_settings(SettingsCapture.from_dict(saved))` writes it back after a restart. Settings that were absent are not removed again.
+`capture_settings()` returns a `SettingsCapture` of the raw config values (reserve, mode, grid charging, grid export, time-of-use strategy, solar curtailment); `restore_settings(SettingsCapture.from_dict(saved))` writes it back after a restart. A setting that was absent can't be removed again: an on/off flag (grid charging, solar curtailment) is set to off instead, and any other is left as it is.
 
 ### Preview and verify a settings write
 
@@ -276,7 +276,7 @@ site = EnergySiteClient(api)
 await site.set_reserve(30)
 ```
 
-`region` is "na" (the default), "eu" or "cn". Registering a key through the Fleet API (`register_key`) is accepted by the types but not tried against Tesla.
+`region` is "na" (the default), "eu" or "cn". Tokens are exchanged and refreshed at `fleet-auth.prd.vn.cloud.tesla.com`, the host Tesla's Fleet API documentation requires; pass `token_url` for another one, such as China's. Registering a key through the Fleet API (`register_key`) is accepted by the types but not tried against Tesla.
 
 **History.** The gateway keeps no history, so energy, backup and charge history come from Tesla's cloud (read-only, cached for 5 minutes; times must be timezone-aware, and the zone defaults to the site's own). Not tried against Tesla:
 
@@ -348,7 +348,7 @@ replayed = Powerwall.replay(await Recording.load_async("recording.json"))  # no 
 
 A replay answers each request with its recorded answers in order and repeats the last one, so polling a short recording keeps working; a request with no recorded answer raises `ReplayMissError`. A replayed write replays its recorded answer and changes nothing. `RecordingTransport` and `ReplayTransport` (and `RecordingNativeApi` / `ReplayNativeApi` for the classic API) work with `TedapiClient` directly. Not tried on hardware.
 
-**Read the file before publishing it.** Masking works from key names and from the shape of Tesla's identifiers, so a value the gateway reports under a name the masker doesn't know is not masked. A recording made with `--unmasked` (or not passed through `masked_copy()`) holds the site's DINs, serial numbers, site name, network names and keys: keep it to yourself.
+**Read the file before publishing it.** Masking works from key names and from the shape of Tesla's identifiers, so a value the gateway reports under a name the masker doesn't know is not masked. A number under an identifying name (the gateway's IP address) is written as 0. A recording made with `--unmasked` (or not passed through `masked_copy()`) holds the site's DINs, serial numbers, site name, network names and keys: keep it to yourself.
 
 ## Finding the gateway
 

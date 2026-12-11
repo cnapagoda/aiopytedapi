@@ -841,13 +841,27 @@ class Powerwall:
 
     async def restore_settings(self, capture: SettingsCapture, *, verify: bool = True) -> ConfigChange:
         """Write the values of ``capture`` back through :meth:`apply_config`
-        (nothing is written when nothing differs). Paths captured as None are
-        left alone: removing a key isn't supported. Raises ValueError when
-        every captured value is None. Signed connection only."""
-        values = {path: value for path, value in capture.values.items() if value is not None}
+        (nothing is written when nothing differs). A key that was absent when
+        captured can't be removed again: an on/off flag
+        (:data:`aiopytedapi.config_updates.FLAG_PATHS`) is set to False
+        instead, which the gateway is reported to treat as absent, and any
+        other absent path is left alone. Raises ValueError when that leaves
+        nothing to restore. Signed connection only."""
+        values = self._restorable(capture)
         if not values:
             raise ValueError("the capture holds no values to restore")
         return await self.apply_config(values, verify=verify)
+
+    @staticmethod
+    def _restorable(capture: SettingsCapture) -> Dict[str, Any]:
+        """What a restore of ``capture`` writes (see :meth:`restore_settings`)."""
+        values: Dict[str, Any] = {}
+        for path, value in capture.values.items():
+            if value is not None:
+                values[path] = value
+            elif path in config_updates.FLAG_PATHS:
+                values[path] = False
+        return values
 
     @contextlib.asynccontextmanager
     async def settings_override(
@@ -861,9 +875,10 @@ class Powerwall:
         another path. On entering, the settings are captured and ``updates`` is
         applied; the block gets the :class:`SettingsCapture`. On leaving, by
         normal end, exception or cancellation, the captured values of the
-        overridden paths are restored (see :meth:`restore_settings`: a path
-        that was absent is not removed again, and a capture holding only absent
-        paths raises ValueError). A restore failure never hides an exception
+        overridden paths are restored (see :meth:`restore_settings`: an
+        on/off flag that was absent is set to False, and another path that was
+        absent stays as the block left it, with a warning in the log). A
+        restore failure never hides an exception
         from the block: it is logged (paths only) and the block's exception
         propagates; without one, the restore failure propagates. If applying
         ``updates`` fails, a restore is still tried and the original error
@@ -889,12 +904,22 @@ class Powerwall:
         except BaseException:
             await self._restore_quietly(original, verify)
             raise
-        await self.restore_settings(original, verify=verify)
+        await self._restore_override(original, verify)
+
+    async def _restore_override(self, capture: SettingsCapture, verify: bool) -> None:
+        """Put back what an override changed; a path that can't be put back
+        (absent before, and not a flag) is named in a warning."""
+        values = self._restorable(capture)
+        stuck = [path for path in capture.values if path not in values]
+        if stuck:
+            _LOGGER.warning("These settings were not set before and can't be removed again: %s", ", ".join(stuck))
+        if values:
+            await self.apply_config(values, verify=verify)
 
     async def _restore_quietly(self, capture: SettingsCapture, verify: bool) -> None:
         """Restore ``capture`` and log a failure (paths and error type only)."""
         try:
-            await self.restore_settings(capture, verify=verify)
+            await self._restore_override(capture, verify)
         except Exception as err:  # noqa: BLE001 - never hide the error being handled
             _LOGGER.error("Restoring the settings %s failed: %s", ", ".join(capture.values), type(err).__name__)
 

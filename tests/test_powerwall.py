@@ -1011,6 +1011,38 @@ async def test_settings_override_applies_and_restores_only_the_overridden_paths(
     assert client.config == SETTINGS_CONFIG
 
 
+async def test_restore_settings_turns_a_flag_that_was_absent_off(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    capture = await pws.capture_settings()
+    path = pwmod.config_updates.SOLAR_CURTAILMENT_PATH
+    assert capture.values[path] is None  # the gateway holds no such key
+    client.config["site_info"]["on_grid_solar_curtailment_enabled"] = True
+    await pws.restore_settings(capture)
+    assert applied(pws)[-1][path] is False
+
+
+async def test_settings_override_of_a_flag_that_was_absent_turns_it_off_again(pws: Powerwall) -> None:
+    client: SettingsClient = pws.client  # type: ignore[assignment]
+    updates = pwmod.config_updates.solar_curtailment_updates(True)
+    async with pws.settings_override(updates):
+        assert client.config["site_info"]["on_grid_solar_curtailment_enabled"] is True
+    assert applied(pws) == [updates, pwmod.config_updates.solar_curtailment_updates(False)]
+
+
+async def test_settings_override_of_a_setting_that_was_absent_warns_and_does_not_raise(
+    mock_http: FakeSession, key: RsaKey, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = copy.deepcopy(SETTINGS_CONFIG)
+    del config["strategy"]
+    pw = make(mock_http, key, SettingsClient(config, STATUS))  # type: ignore[arg-type]
+    updates = pwmod.config_updates.tou_strategy_updates("economic")
+    async with pw.settings_override(updates):
+        pass
+    assert applied(pw) == [updates]  # nothing to put back: the key can't be removed
+    assert "can't be removed again: strategy.TOU_mode" in caplog.text
+    assert "economic" not in caplog.text
+
+
 async def test_settings_override_restores_when_the_block_raises(pws: Powerwall) -> None:
     client: SettingsClient = pws.client  # type: ignore[assignment]
     with pytest.raises(KeyError, match="boom"):

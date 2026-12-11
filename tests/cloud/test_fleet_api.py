@@ -47,7 +47,8 @@ def make_fleet(mock_http: MockTesla, tok: OwnerToken | str | None = None, **kwar
 
 def test_constants() -> None:
     assert set(FLEET_API_BASE_URLS) == {"na", "eu", "cn"}
-    assert FLEET_AUTH_TOKEN_URL == "https://auth.tesla.com/oauth2/v3/token"
+    # The host Tesla's Fleet API documentation requires for token requests.
+    assert FLEET_AUTH_TOKEN_URL == "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
     assert FLEET_SCOPES == "openid offline_access energy_device_data energy_cmds"
 
 

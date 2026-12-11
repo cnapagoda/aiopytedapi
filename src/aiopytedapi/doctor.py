@@ -323,7 +323,11 @@ class _Diagnosis:
         try:
             await self._read(client)
         except _CAUGHT as err:
-            return _failed(GATEWAY_WIFI, err, "gateway Wi-Fi password")
+            check = _failed(GATEWAY_WIFI, err, "gateway Wi-Fi password")
+            if not self.wifi_host and self.host != WIFI_HOST:
+                hint = f"{check.detail} (this connection may only answer on the gateway's own Wi-Fi: try wifi_host)"
+                check = Check(GATEWAY_WIFI, check.status, hint, check.error)
+            return check
         return _ok(GATEWAY_WIFI, "the Gateway Wi-Fi connection reads the gateway's config (read-only)")
 
     async def wifi_failover(self) -> Check:
@@ -331,7 +335,9 @@ class _Diagnosis:
             return _skipped(WIFI_FAILOVER, "needs the registered key (key=)")
         if not self.wifi_host or self.wifi_host == self.host:
             return _skipped(WIFI_FAILOVER, "needs the gateway's Wi-Fi address (wifi_host=), different from the address")
-        login = self.native is not None
+        # Tried the way the recommended set-up would use it: without the
+        # login when that works on the main address, else with it.
+        login = self.native is not None and not self.passed(SIGNED_WITHOUT_LOGIN)
         if not login and not self.din:
             return _skipped(WIFI_FAILOVER, _NEEDS_DIN)
         transport = SignedTransport(

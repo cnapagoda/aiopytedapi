@@ -9,9 +9,12 @@ with a public key, once, per region) is done by the developer on Tesla's
 side and is not handled here.
 
 The region base URLs, scopes, token requests and sign-in link follow
-pypowerwall's ``fleetapi`` module (MIT, Jason A. Cox): the same endpoints, a
-form-encoded refresh at ``auth.tesla.com`` and a code exchange that sends the
-client secret and the region's audience. The Fleet API's sign-in uses no PKCE.
+pypowerwall's ``fleetapi`` module (MIT, Jason A. Cox): a form-encoded refresh
+and a code exchange that sends the client secret and the region's audience.
+The token requests go to ``fleet-auth.prd.vn.cloud.tesla.com``, the host
+Tesla's Fleet API documentation requires for them (pypowerwall uses
+``auth.tesla.com``); pass ``token_url`` for another one, such as China's. The
+Fleet API's sign-in uses no PKCE.
 
 Not tried against Tesla. Nothing here logs a token, a code, the client secret,
 a URL or a site ID, and the client secret is not kept after the exchange.
@@ -40,7 +43,7 @@ FLEET_API_BASE_URLS = {
     "cn": "https://fleet-api.prd.cn.vn.cloud.tesla.cn",
 }
 #: Where a refresh token or an authorization code is exchanged for tokens.
-FLEET_AUTH_TOKEN_URL = "https://auth.tesla.com/oauth2/v3/token"  # noqa: S105 - a URL, not a secret
+FLEET_AUTH_TOKEN_URL = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"  # noqa: S105 - a URL, not a secret
 #: The scopes of a Fleet API token for energy sites.
 FLEET_SCOPES = "openid offline_access energy_device_data energy_cmds"
 

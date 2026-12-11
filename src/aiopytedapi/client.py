@@ -15,6 +15,7 @@ need the signed connection and log a WARNING when they're sent.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -31,6 +32,7 @@ from .exceptions import (
     NotSupportedError,
     QueryError,
     SignedConnectionRequired,
+    TedapiError,
     UnexpectedResponseError,
 )
 from .inventory import BatteryInventory
@@ -230,7 +232,8 @@ class TedapiClient:
         logs the written paths (never the values) at INFO just before the write."""
         self._require_signed(what)
         config, config_hash = await self._read_config()
-        before = {path: config_path_value(config, path) for path in updates}
+        # Copies: the write below changes ``config`` in place.
+        before = {path: copy.deepcopy(config_path_value(config, path)) for path in updates}
         if skip_unchanged and not any(ConfigValueChange(p, before[p], v).changed for p, v in updates.items()):
             return before, None
         if announce:
@@ -291,10 +294,14 @@ class TedapiClient:
         before and after. Signed connection only. With ``skip_unchanged``, no
         write is sent when no value would change. With ``verify``, config.json
         is read once more after the write and ``after`` holds what the gateway
-        kept (check :attr:`ConfigChange.confirmed`). Raises ValueError for an
-        empty ``updates``, SignedConnectionRequired on the Wi-Fi connection,
-        and the errors of :meth:`update_config`. The same warning applies:
-        this writes whatever it's given."""
+        kept (check :attr:`ConfigChange.confirmed`). If that read fails the
+        write still went through: the change comes back with ``verified``
+        False instead of an error. A requested False counts as unchanged when
+        the key is absent (see :func:`~aiopytedapi.models.config_values_equal`):
+        pass ``skip_unchanged=False`` to write it anyway. Raises ValueError
+        for an empty ``updates``, SignedConnectionRequired on the Wi-Fi
+        connection, and the errors of :meth:`update_config`. The same warning
+        applies: this writes whatever it's given."""
         if not updates:
             raise ValueError("no config values to update")
         what = "writing the config"
@@ -305,11 +312,18 @@ class TedapiClient:
             values = tuple(ConfigValueChange(p, before[p], v) for p, v in requested.items())
             return ConfigChange(values, written=False, verified=False)
         after: Dict[str, Any] = {}
+        verified = False
         if verify:
-            config, _ = await self._read_config()
-            after = {path: config_path_value(config, path) for path in requested}
+            try:
+                config, _ = await self._read_config()
+            except TedapiError as err:
+                # The write was acknowledged: failing here would hide that.
+                _LOGGER.warning("The config was written but could not be read back: %s", type(err).__name__)
+            else:
+                after = {path: config_path_value(config, path) for path in requested}
+                verified = True
         values = tuple(ConfigValueChange(p, before[p], v, after.get(p)) for p, v in requested.items())
-        return ConfigChange(values, written=True, verified=verify)
+        return ConfigChange(values, written=True, verified=verified)
 
     # ── Live data (signed queries) ───────────────────────────────────
 

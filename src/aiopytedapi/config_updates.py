@@ -42,6 +42,9 @@ CAPTURED_PATHS = (
     TOU_STRATEGY_PATH,
     SOLAR_CURTAILMENT_PATH,
 )
+#: The captured paths that hold an on/off flag: restoring one that was absent
+#: writes False.
+FLAG_PATHS = (GRID_CHARGING_PATH, SOLAR_CURTAILMENT_PATH)
 
 #: The operation modes (``default_real_mode``).
 OPERATION_MODES = ("self_consumption", "backup", "autonomous")

@@ -15,7 +15,7 @@ from aiopytedapi import CheckStatus, DoctorReport, Powerwall, RsaKey, diagnose
 from aiopytedapi._proto import tedapi_pb2 as pb
 from aiopytedapi.doctor import _explain
 from aiopytedapi.exceptions import TedapiError
-from aiopytedapi.transport import is_command
+from aiopytedapi.transport import WIFI_HOST, is_command
 
 from .fakes import Answer, Call, FakeSession, _RequestContext
 
@@ -514,10 +514,31 @@ async def test_gateway_wifi_wrong_password() -> None:
         def wifi_answer(self, site: Site, kwargs: Dict[str, Any]) -> Answer:
             return Answer(status=401)
 
-    report = await diagnose(Strict({WIFI: Site()}), WIFI, gw_pwd=GW_PWD)  # type: ignore[arg-type]
+    # On the gateway's own Wi-Fi address, or with wifi_host given, the refusal stands alone.
+    for arguments in ((WIFI_HOST, {}), (HOST, {"wifi_host": WIFI_HOST})):
+        report = await diagnose(Strict({WIFI_HOST: Site(), HOST: Site()}), arguments[0], gw_pwd=GW_PWD, **arguments[1])  # type: ignore[arg-type]
+        check = report.check("gateway_wifi")
+        assert check is not None and check.error == "GatewayAuthError"
+        assert check.detail == "the gateway refused the gateway Wi-Fi password"
+    # On another address with no wifi_host given, the Wi-Fi address is suggested.
+    report = await diagnose(Strict({HOST: Site()}), HOST, gw_pwd=GW_PWD)  # type: ignore[arg-type]
     check = report.check("gateway_wifi")
     assert check is not None and check.error == "GatewayAuthError"
-    assert check.detail == "the gateway refused the gateway Wi-Fi password"
+    assert check.detail.startswith("the gateway refused the gateway Wi-Fi password") and "try wifi_host" in check.detail
+
+
+async def test_wifi_failover_is_tried_the_way_the_recommended_set_up_uses_it(key: RsaKey) -> None:
+    # The home address works without the login, the Wi-Fi address insists on it.
+    site = gateway(wifi=Site(needs_login=True))
+    report = await diagnose(site, HOST, key=key, gw_pwd=GW_PWD, wifi_host=WIFI)  # type: ignore[arg-type]
+    assert report.check("signed_without_login").status is CheckStatus.OK  # type: ignore[union-attr]
+    check = report.check("wifi_failover")
+    # Recommending customer_login=False with wifi_v1r_fallback=True would promise a failover that can't work.
+    assert check is not None and check.error == "CustomerLoginRequiredError"
+    assert "POST /api/login/Basic" not in site.paths(WIFI)
+    assert report.powerwall_options["customer_login"] is False
+    assert "wifi_v1r_fallback" not in report.powerwall_options
+    assert "wifi_v1r_fallback" not in report.recommendation
 
 
 async def test_gateway_wifi_is_skipped_without_a_password_or_when_the_host_is_down() -> None:

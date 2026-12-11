@@ -549,6 +549,26 @@ async def test_apply_config_write_failure_propagates() -> None:
     assert len(transport.sent) == 2
 
 
+async def test_apply_config_keeps_the_result_when_the_read_back_fails(caplog: pytest.LogCaptureFixture) -> None:
+    transport = FakeTransport(config_answer(CONFIG), update_ack(), error_answer(5, "try later"))
+    with caplog.at_level(logging.WARNING):
+        change = await TedapiClient(transport).apply_config_update({"vin": "Y"})
+    # The write was acknowledged: that must not be lost to the failed read.
+    assert (change.written, change.verified, change.confirmed) == (True, False, None)
+    assert change.values[0].after is None and len(transport.sent) == 3
+    assert "could not be read back: GatewayRejectedError" in caplog.text
+    assert "try later" not in caplog.text
+
+
+async def test_apply_config_before_values_are_not_changed_by_the_write() -> None:
+    config = {"site_info": {"limits": {"a": 1}}}
+    transport = FakeTransport(config_answer(config), update_ack())
+    change = await TedapiClient(transport).apply_config_update(
+        {"site_info.limits.c": 3, "site_info.limits": {"a": 1, "b": 2}}, verify=False
+    )
+    assert change.values[1].before == {"a": 1}  # not the object the first update changed
+
+
 async def test_config_value_comparison() -> None:
     transport = FakeTransport(config_answer(CONFIG))
     change = await TedapiClient(transport).preview_config_update(

@@ -63,11 +63,11 @@ class CloudApiBase:
         return self._token
 
     def _headers(self) -> dict[str, str]:
-        raise NotImplementedError
+        raise NotImplementedError  # pragma: no cover - every backend overrides it
 
     async def _refresh_request(self, refresh_token: str) -> OwnerToken:
         """Ask Tesla for new tokens with ``refresh_token``."""
-        raise NotImplementedError
+        raise NotImplementedError  # pragma: no cover - every backend overrides it
 
     # ── Token refresh ────────────────────────────────────────────────
 

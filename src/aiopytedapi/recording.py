@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 
+from google.protobuf import descriptor
 from google.protobuf.json_format import MessageToDict, ParseDict, ParseError
 
 from . import exceptions
@@ -135,9 +136,9 @@ def replayed_error(entry: Dict[str, str]) -> TedapiError:
     elif isinstance(err, exceptions.MessageFaultError):
         err.fault = message.rsplit(": ", 1)[-1]
     elif isinstance(err, exceptions.GatewayRejectedError):
-        found = re.search(r"error (\d+)", message)
+        found = re.match(r"gateway returned error (\d+)(?:: (.*))?$", message, re.DOTALL)
         err.code = int(found.group(1)) if found else 0
-        err.message = message
+        err.message = (found.group(2) or "") if found else message
     elif isinstance(err, exceptions.QueryError):
         err.errors = []
     return err
@@ -326,20 +327,39 @@ def _dump_like(original: str, data: Any) -> str:
 
 _TextHandler = Callable[[str, bool], str]
 
+#: Envelope fields that identify a device although their name isn't one
+#: :func:`~aiopytedapi.diagnostics.is_sensitive_key` knows.
+_IDENTIFYING_FIELDS = frozenset({"device_id", "device_ids"})
+_FIELD = descriptor.FieldDescriptor
+_NUMBER_TYPES = frozenset(
+    {
+        _FIELD.TYPE_INT32,
+        _FIELD.TYPE_INT64,
+        _FIELD.TYPE_UINT32,
+        _FIELD.TYPE_UINT64,
+        _FIELD.TYPE_SINT32,
+        _FIELD.TYPE_SINT64,
+        _FIELD.TYPE_FIXED32,
+        _FIELD.TYPE_FIXED64,
+        _FIELD.TYPE_SFIXED32,
+        _FIELD.TYPE_SFIXED64,
+    }
+)
+
 
 def _transform(descriptor: Any, data: Dict[str, Any], handler: _TextHandler, sensitive: bool = False) -> Dict[str, Any]:
     """A copy of protobuf-JSON ``data`` of the message ``descriptor`` with each
     text value (string and bytes fields) passed through ``handler(text,
     sensitive)``, where ``sensitive`` says the field or an enclosing one has a
-    sensitive name. Numbers, enums and booleans are never changed (the copy
-    must still parse)."""
+    sensitive name. A number under a sensitive name becomes 0; other numbers,
+    enums and booleans are never changed (the copy must still parse)."""
     out: Dict[str, Any] = {}
     for name, item in data.items():
         fld = descriptor.fields_by_name.get(name)
         if fld is None:
             out[name] = copy.deepcopy(item)
             continue
-        flagged = sensitive or is_sensitive_key(name)
+        flagged = sensitive or is_sensitive_key(name) or name in _IDENTIFYING_FIELDS
         if isinstance(item, list):
             out[name] = [_transform_value(fld, one, handler, flagged) for one in item]
         else:
@@ -351,6 +371,10 @@ def _transform_value(fld: Any, item: Any, handler: _TextHandler, sensitive: bool
     message = fld.message_type
     if isinstance(item, dict):
         return _transform(message, item, handler, sensitive) if message is not None else copy.deepcopy(item)
+    if sensitive and fld.type in _NUMBER_TYPES and not isinstance(item, bool):
+        # A number under an identifying name (an IP address is a fixed32):
+        # zeroed, as text for the 64-bit types protobuf-JSON writes as text.
+        return "0" if isinstance(item, str) else 0
     if not isinstance(item, str):
         return item
     if fld.type == fld.TYPE_BYTES:
