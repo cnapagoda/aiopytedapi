@@ -924,8 +924,8 @@ def config_values_equal(actual: Any, requested: Any) -> bool:
 
     Numbers (not bool) match within 1e-6, and a bool never equals a number.
     A requested None matches an absent path, and so does a requested False:
-    a gateway may drop a flag instead of storing false (reported for some
-    flags, not tried on hardware). Everything else uses ``==``."""
+    a gateway may drop a flag instead of storing false (a Powerwall 3 on
+    26.42.2 does for the solar curtailment flag). Everything else uses ``==``."""
     if actual is None and (requested is None or requested is False):
         return True
     if isinstance(actual, bool) or isinstance(requested, bool):

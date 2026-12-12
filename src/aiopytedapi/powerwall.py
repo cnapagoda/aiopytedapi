@@ -821,12 +821,13 @@ class Powerwall:
     async def set_tou_strategy(self, strategy: str, *, verify: bool = True) -> ConfigChange:
         """Set the time-of-use strategy. Signed connection only; see
         :meth:`apply_config`. The gateway is reported to accept any string, so
-        a typo sets a strategy it doesn't know. Not tried on hardware."""
+        a typo sets a strategy it doesn't know (a Powerwall 3 on 26.42.2 stored
+        ``"balanced"`` and ``"economic"`` as given)."""
         return await self.apply_config(config_updates.tou_strategy_updates(strategy), verify=verify)
 
     async def set_solar_curtailment(self, enabled: bool, *, verify: bool = True) -> ConfigChange:
         """Turn solar curtailment while on grid on or off. Signed connection
-        only; see :meth:`apply_config`. Not tried on hardware."""
+        only; see :meth:`apply_config`."""
         return await self.apply_config(config_updates.solar_curtailment_updates(enabled), verify=verify)
 
     # ── Capture and restore settings ─────────────────────────────────
@@ -886,7 +887,7 @@ class Powerwall:
 
         If the process dies inside the block nothing is restored: save
         ``capture.to_dict()`` first and call :meth:`restore_settings` after a
-        restart. Not tried on hardware."""
+        restart."""
         if not updates:
             raise ValueError("no settings to override")
         unknown = [path for path in updates if path not in config_updates.CAPTURED_PATHS]

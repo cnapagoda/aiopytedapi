@@ -66,10 +66,10 @@ async def test_get_history_request(mock_http: MockTesla) -> None:
 async def test_get_history_defaults_and_one_date(mock_http: MockTesla) -> None:
     client = connected(mock_http)
     answer(mock_http)
-    await client.get_history("backup")
-    assert mock_http.sent("GET", CAL)["params"] == {"kind": "backup", "period": "day", "time_zone": ZONE}
+    await client.get_history("power")
+    assert mock_http.sent("GET", CAL)["params"] == {"kind": "power", "period": "day", "time_zone": ZONE}
     answer(mock_http)
-    await client.get_history("backup", "month", end=END)
+    await client.get_history("power", "month", end=END)
     assert mock_http.sent("GET", CAL, 1)["params"]["end_date"] == "2026-12-01T13:29:59.999Z"
     assert "start_date" not in mock_http.sent("GET", CAL, 1)["params"]
 
@@ -207,7 +207,7 @@ def test_to_dict() -> None:
     [
         {"response": {"period": "day"}},
         {"response": {"time_series": {"a": 1}}},
-        {"response": {"time_series": None}},
+        {"response": {"events": []}},  # the backup kind's list, not this kind's
         {"response": [1]},
         {"response": "not json"},
     ],
@@ -224,6 +224,47 @@ async def test_charge_answer_needs_charge_history(mock_http: MockTesla) -> None:
     mock_http.get(TEL, payload={"response": {"time_series": []}})
     with pytest.raises(CloudResponseError, match="charge_history"):
         await client.get_charge_sessions(START, END)
+
+
+async def test_backup_history_reads_the_events_list(mock_http: MockTesla) -> None:
+    # The shape Tesla's Owner API gave on 2026-12-12.
+    events = [{"timestamp": "2026-12-01T03:00:00+10:30", "duration": 61000}]
+    client = connected(mock_http)
+    mock_http.get(
+        CAL,
+        payload={"response": {"events": events, "events_count": 1, "total_events": 13, "next_start_date": "x"}},
+    )
+    result = await client.get_history("backup", "month")
+    assert result.series == tuple(events)
+    assert result.raw["total_events"] == 13
+    assert result.total("duration") == 61000
+
+
+async def test_backup_history_needs_the_events_list(mock_http: MockTesla) -> None:
+    client = connected(mock_http)
+    answer(mock_http)  # a time_series answer
+    with pytest.raises(CloudResponseError, match="events"):
+        await client.get_history("backup")
+
+
+@pytest.mark.parametrize("payload", [{"response": ""}, {"response": None}])
+async def test_an_empty_answer_is_an_empty_history(mock_http: MockTesla, payload: dict[str, Any]) -> None:
+    # Tesla's answer to time_of_use_energy on a site without a time-of-use plan.
+    client = connected(mock_http)
+    mock_http.get(CAL, payload=payload)
+    result = await client.get_history("time_of_use_energy")
+    assert result.series == () and result.raw == {}
+    assert result.kind == "time_of_use_energy" and result.time_zone == ZONE
+
+
+async def test_a_null_list_is_an_empty_history(mock_http: MockTesla) -> None:
+    # Tesla's answer for a site without charge sessions: {"charge_history": null}.
+    client = connected(mock_http)
+    mock_http.get(TEL, payload={"response": {"charge_history": None}})
+    result = await client.get_charge_sessions(START, END)
+    assert result.series == () and dict(result.raw) == {"charge_history": None}
+    mock_http.get(CAL, payload={"response": {"time_series": None}})
+    assert (await client.get_history("energy")).series == ()
 
 
 async def test_empty_series_is_valid(mock_http: MockTesla) -> None:
@@ -254,7 +295,7 @@ async def test_cache(mock_http: MockTesla, monkeypatch: pytest.MonkeyPatch) -> N
     assert len(mock_http.requests[("GET", CAL)]) == 2
     # different parameters are different entries
     for call in (
-        {"kind": "backup"},
+        {"kind": "power"},
         {"kind": "energy", "period": "month"},
         {"kind": "energy", "start": START},
         {"kind": "energy", "end": END},

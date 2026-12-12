@@ -35,6 +35,8 @@ SENSITIVE_WORDS = frozenset(
         "bssid",
         "mac",
         "email",
+        "phone",
+        "company",
         "latitude",
         "longitude",
         "address",

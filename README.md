@@ -45,8 +45,8 @@ What has been seen on hardware so far:
 - **Registered keys:** listing, adding and removing on a Powerwall 3 (26.34.3).
 - **Site limits:** reading on a Powerwall 3 (26.34.3). Writing has not been tried on hardware.
 - **Battery inventory:** built from config.json plus the component readings you pass in (keyed by each Powerwall's DIN); this library doesn't read components itself yet. Tested against recorded payload shapes only.
-- **Device programs:** built from Tesla's published message schema and not tried on hardware.
-- **Calibration delay:** a Powerwall 3 on 26.34.3 answers `NotSupportedError` (the firmware doesn't implement it). The delay command has not been sent to hardware.
+- **Device programs:** a Powerwall 3 (firmware 26.42.2) with no controllable devices answers the request with empty lists. A program's contents have not been seen on hardware (built from Tesla's published message schema).
+- **Calibration delay:** a Powerwall 3 on 26.34.3 and on 26.42.2 answers `NotSupportedError` (the firmware doesn't implement it). The delay command has not been sent to hardware.
 
 ## The Powerwall class
 
@@ -101,7 +101,7 @@ asyncio.run(main())
 
 ### Override settings for a while
 
-`settings_override()` captures the settings, applies your changes, and puts the captured values back when the block ends, also after an exception or cancellation (signed connection). Build the changes with the functions of `aiopytedapi.config_updates`. Not tried on hardware.
+`settings_override()` captures the settings, applies your changes, and puts the captured values back when the block ends, also after an exception or cancellation (signed connection). Build the changes with the functions of `aiopytedapi.config_updates`. Tried on a Powerwall 3 (firmware 26.42.2) with a reserve override.
 
 ```python
 from aiopytedapi import config_updates as cu
@@ -116,7 +116,7 @@ async with pw.settings_override(updates) as capture:
 
 ### Preview and verify a settings write
 
-`preview_config()` reads the gateway's `config.json` and reports what a write would change, without writing (both connections). `apply_config()` writes (signed connection) and reports before and after: it sends no write when nothing would change, and reads the config back to check the gateway kept the values. `write_config()` and the setters work as before. Not tried on hardware.
+`preview_config()` reads the gateway's `config.json` and reports what a write would change, without writing (both connections). `apply_config()` writes (signed connection) and reports before and after: it sends no write when nothing would change, and reads the config back to check the gateway kept the values. `write_config()` and the setters work as before. Tried on a Powerwall 3 (firmware 26.42.2): the reserve, the time-of-use strategy and solar curtailment were written, read back and put back.
 
 ```python
 updates = {"site_info.backup_reserve_percent": 30}
@@ -127,7 +127,7 @@ result = await pw.apply_config(updates)  # verify=True, skip_unchanged=True
 print(result.written, result.confirmed, result.unconfirmed)  # unconfirmed: paths the gateway did not keep
 ```
 
-A requested `False` counts as kept when the gateway drops the flag instead of storing false (reported for some flags, not tried on hardware).
+A requested `False` counts as kept when the gateway drops the flag instead of storing false (a Powerwall 3 on 26.42.2 removes `on_grid_solar_curtailment_enabled` when it is set to false).
 
 The functions `Powerwall` builds its answers with take the gateway data as arguments and do no I/O: `local_api`, `readings`, `vitals`, `meters` and `config_updates`.
 
@@ -154,7 +154,7 @@ report = await powerwall.diagnostics()  # for a support request, identifiers mas
 
 ### Change events
 
-Applications that poll the gateway can have the library work out what changed. Event types: `grid_state_changed`, `alert_raised`, `alert_cleared`, `firmware_changed`, `mode_changed`, `reserve_changed`, `grid_charging_changed`, `grid_export_changed`, `connection_path_changed` (home network or Wi-Fi failover), `gateway_unreachable` and `gateway_reachable`. A value that is unknown on either side (a failed or partial read, alerts that weren't read) never makes an event. Not tried on hardware.
+Applications that poll the gateway can have the library work out what changed. Event types: `grid_state_changed`, `alert_raised`, `alert_cleared`, `firmware_changed`, `mode_changed`, `reserve_changed`, `grid_charging_changed`, `grid_export_changed`, `connection_path_changed` (home network or Wi-Fi failover), `gateway_unreachable` and `gateway_reachable`. A value that is unknown on either side (a failed or partial read, alerts that weren't read) never makes an event. Tried on a Powerwall 3 (firmware 26.42.2) with a reserve change there and back; the other event types are covered by tests only.
 
 ```python
 from aiopytedapi import compare_snapshots
@@ -249,7 +249,7 @@ await site.set_storm_watch(True)
 state = await register_key(api, (await site.connect()).site_id, key)
 ```
 
-**Fleet API (official).** The Owner API is the Tesla app's own, unofficial API and remains the default. `FleetApi` is a second backend for Tesla's official Fleet API, with the same surface (`request()`, `products()`, `energy_sites()`, token refresh and the same errors) and usable anywhere an `OwnerApi` is: `EnergySiteClient` takes either (both satisfy the `CloudApi` protocol). It needs your own developer application at Tesla (a client ID, and a client secret for the sign-in) and a token with the energy scopes. Registering the application as a partner account (a domain with a public key, once per region) is something you do once on Tesla's side; this library doesn't do it. Not tried against Tesla.
+**Fleet API (official).** The Owner API is the Tesla app's own, unofficial API and remains the default. `FleetApi` is a second backend for Tesla's official Fleet API, with the same surface (`request()`, `products()`, `energy_sites()`, token refresh and the same errors) and usable anywhere an `OwnerApi` is: `EnergySiteClient` takes either (both satisfy the `CloudApi` protocol). It needs your own developer application at Tesla (a client ID, and a client secret for the sign-in) and a token with the energy scopes. Registering the application as a partner account (a domain with a public key, once per region) is something you do once on Tesla's side; this library doesn't do it. Reading a site through `FleetApi` (products, site info, live status, tariff, history) was tried against Tesla with an existing token. The sign-in link, the code exchange and the token refresh have not been completed against Tesla: the token host answers a made-up refresh token with the expected refusal, and that is all that was tried.
 
 ```python
 from aiopytedapi.cloud import (
@@ -278,7 +278,7 @@ await site.set_reserve(30)
 
 `region` is "na" (the default), "eu" or "cn". Tokens are exchanged and refreshed at `fleet-auth.prd.vn.cloud.tesla.com`, the host Tesla's Fleet API documentation requires; pass `token_url` for another one, such as China's. Registering a key through the Fleet API (`register_key`) is accepted by the types but not tried against Tesla.
 
-**History.** The gateway keeps no history, so energy, backup and charge history come from Tesla's cloud (read-only, cached for 5 minutes; times must be timezone-aware, and the zone defaults to the site's own). Not tried against Tesla:
+**History.** The gateway keeps no history, so energy, backup and charge history come from Tesla's cloud (read-only, cached for 5 minutes; times must be timezone-aware, and the zone defaults to the site's own). Read on one site (a Powerwall 3, no Wall Connector, no time-of-use plan) through the Owner API and the Fleet API:
 
 ```python
 day = await site.get_history("energy", "day")  # kinds: HISTORY_KINDS, periods: HISTORY_PERIODS
@@ -286,6 +286,8 @@ print(day.total("solar_energy_exported"), len(day.series))
 month = await site.get_history("backup", "month")  # outages and backup events
 sessions = await site.get_charge_sessions(start, end)  # Wall Connector charge sessions
 ```
+
+What Tesla answered there: `energy`, `power`, `soe` and `self_consumption` give a `time_series` list; `backup` gives an `events` list (a `timestamp` and a `duration` each), which is its `series`; `time_of_use_energy` gives an empty answer (an empty `series`); `time_of_use_self_consumption` gives HTTP 404 (`CloudError`); and the charge sessions of a site without a Wall Connector are an empty `series`, so the shape of a session has not been seen.
 
 Unless Tesla verifies the key at once (`register_key` returns 3), approve it within about 10 minutes: switch a Powerwall 3's On/Off switch off and back on. `wait_for_key_state()` asks Tesla until the key is verified, times out or is removed. `aiopytedapi.cloud.token_file` reads and writes pypowerwall's `.pypowerwall.auth` and `.pypowerwall.site` files. Its functions have `*_async` twins (`load_token_async()`, `save_token_async()`, `remove_token_async()`, `read_site_file_async()`, `write_site_file_async()`) that do the file work in a worker thread. `on_token_update` may be a plain or an async function; it runs on the event loop, so save the token from an async one that awaits `save_token_async()`.
 
@@ -295,7 +297,7 @@ Installing the package adds an `aiopytedapi` command (also `python -m aiopytedap
 
 ### Which set-up works: doctor
 
-`doctor` tries each piece of a set-up once, one after another and read-only (the customer login, the DIN, one config.json read for each connection, one classic API read), and says which set-up works and what to pass to `Powerwall(...)`. It exits 0 when at least one way to read the gateway works, else 1. It was not tried on hardware.
+`doctor` tries each piece of a set-up once, one after another and read-only (the customer login, the DIN, one config.json read for each connection, one classic API read), and says which set-up works and what to pass to `Powerwall(...)`. It exits 0 when at least one way to read the gateway works, else 1. Tried on a Powerwall 3 (firmware 26.42.2) on the home network; the Gateway Wi-Fi and failover checks have not passed on hardware (that site has no Wi-Fi address set up).
 
 ```bash
 export AIOPYTEDAPI_GW_PWD=...
@@ -348,7 +350,7 @@ replayed = Powerwall.replay(await Recording.load_async("recording.json"))  # no 
 
 A replay answers each request with its recorded answers in order and repeats the last one, so polling a short recording keeps working; a request with no recorded answer raises `ReplayMissError`. A replayed write replays its recorded answer and changes nothing. `RecordingTransport` and `ReplayTransport` (and `RecordingNativeApi` / `ReplayNativeApi` for the classic API) work with `TedapiClient` directly. Not tried on hardware.
 
-**Read the file before publishing it.** Masking works from key names and from the shape of Tesla's identifiers, so a value the gateway reports under a name the masker doesn't know is not masked. A number under an identifying name (the gateway's IP address) is written as 0. A DIN keeps its part number (`1707000-11-J--**REDACTED-1**`): it names the product, and the Powerwall 3 readings are built from it. A recording made with `--unmasked` (or not passed through `masked_copy()`) holds the site's DINs, serial numbers, site name, network names and keys: keep it to yourself.
+**Read the file before publishing it.** Masking works from key names and from the shape of Tesla's identifiers, so a value the gateway reports under a name the masker doesn't know is not masked. A number under an identifying name (the gateway's IP address) is written as 0. A DIN keeps its part number (`1707000-11-J--**REDACTED-1**`): it names the product, and the Powerwall 3 readings are built from it. The site's country, state, electricity distributor, time zone and commissioning date are not masked. A recording made with `--unmasked` (or not passed through `masked_copy()`) holds the site's DINs, serial numbers, site name, network names and keys: keep it to yourself.
 
 ## Finding the gateway
 
@@ -366,7 +368,7 @@ Some commands change how your Powerwall and your site behave.
 - **Site limits:** an installer may have set the import or export limit to meet your grid connection agreement (for example a network export limit). Don't raise or remove one unless you're allowed to.
 - **Calibration delay:** the gateway allows a limited number of delays, and each may use one.
 - **Off-grid** (`go_off_grid()`) opens the grid contactor: the home runs on battery and solar alone, and loses power if the battery runs out before `reconnect_grid()`. Check the grid status after each. `request_black_start()` asks the gateway to start that transition now, for a gateway that accepts `go_off_grid()` and stays on the grid; it has not been tested on hardware.
-- **Battery dispatch** (`dispatch_battery_power()`) overrides the backup reserve and export settings while it runs and may affect your warranty. Use short durations.
+- **Battery dispatch** (`dispatch_battery_power()`) overrides the backup reserve and export settings while it runs and may affect your warranty. Use short durations. A charge dispatch does not override the grid charging setting: on a Powerwall 3 (firmware 26.42.2) with grid charging off, a charge dispatch (and max backup) charged from solar only and left the house on the grid; with grid charging on, the same dispatch drew the rest from the grid.
 - **Removing a key** stops that client sending commands. Removing the key you sign with is refused unless you pass `allow_current_key=True`.
 
 Every command that changes something is logged: routine ones (settings, site limits, dispatch, max backup, calibration delay) at INFO; going off-grid, reconnecting, a black start and key changes at WARNING. You use these commands at your own risk; check your warranty and your grid connection agreement first.

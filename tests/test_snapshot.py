@@ -199,6 +199,8 @@ def test_sensitive_keys() -> None:
         assert is_sensitive_key(name), name
     for name in ("sessionId", "longFormDeviceID", "wifi_ssid", "MACAddress", "ip_address", "access_token"):
         assert is_sensitive_key(name), name
+    for name in ("company", "installerCompany", "phone", "phone_number"):  # an installer's details
+        assert is_sensitive_key(name), name
     for name in ("readings", "grounding", "nominalEnergyRemainingWh", "instant_power", "version", 5, None):
         assert not is_sensitive_key(name), name
 

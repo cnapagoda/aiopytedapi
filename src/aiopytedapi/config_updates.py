@@ -137,8 +137,8 @@ def tou_strategy_updates(strategy: str) -> Dict[str, str]:
     (``"economic"`` is the one value seen in use). The value is written as
     given, without surrounding whitespace, and must be a non-empty string.
     The gateway is reported to store whatever string it is given without
-    checking it, so a typo sets a strategy the gateway doesn't know. Not tried
-    on hardware."""
+    checking it, so a typo sets a strategy the gateway doesn't know. A
+    Powerwall 3 (firmware 26.42.2) stored ``"balanced"`` and ``"economic"``."""
     if not isinstance(strategy, str) or not strategy.strip():
         raise ValueError("strategy must be a non-empty string")
     return {TOU_STRATEGY_PATH: strategy.strip()}
@@ -147,8 +147,8 @@ def tou_strategy_updates(strategy: str) -> Dict[str, str]:
 def solar_curtailment_updates(enabled: bool) -> Dict[str, bool]:
     """Turn solar curtailment while on grid on (True) or off (False):
     ``{"site_info.on_grid_solar_curtailment_enabled": enabled}``. The gateway
-    is reported to keep the key only while it is enabled and to drop it when
-    set to false. Not tried on hardware."""
+    keeps the key only while it is enabled and drops it when set to false
+    (seen on a Powerwall 3, firmware 26.42.2)."""
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be True or False")
     return {SOLAR_CURTAILMENT_PATH: enabled}

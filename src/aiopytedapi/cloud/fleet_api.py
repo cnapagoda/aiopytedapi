@@ -16,7 +16,9 @@ Tesla's Fleet API documentation requires for them (pypowerwall uses
 ``auth.tesla.com``); pass ``token_url`` for another one, such as China's. The
 Fleet API's sign-in uses no PKCE.
 
-Not tried against Tesla. Nothing here logs a token, a code, the client secret,
+Site reads through :class:`FleetApi` were tried against Tesla with an existing
+token; the sign-in link, the code exchange and the refresh were not completed
+against Tesla. Nothing here logs a token, a code, the client secret,
 a URL or a site ID, and the client secret is not kept after the exchange.
 """
 
@@ -192,7 +194,8 @@ class FleetApi(CloudApiBase):
     ``region`` ("na", "eu" or "cn") picks the base URL; ``base_url`` replaces
     it. The token is refreshed at ``token_url``. ``on_token_update`` is told
     about every refreshed token (an async function is awaited). ``client`` is
-    the caller's and is never closed here. Not tried against Tesla.
+    the caller's and is never closed here. The token refresh is not tried
+    against Tesla.
 
     Raises ValueError for an empty ``client_id``, an unknown ``region``
     without ``base_url``, or a non-https ``token_url``."""

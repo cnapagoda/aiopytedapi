@@ -25,7 +25,7 @@ endpoints of TeslaPy's ``endpoints.json`` (MIT, Tim Dorssers), all under
 
 Reads are cached as pypowerwall caches them (site_info 59 s, the others 5 s
 by default, history 300 s); a settings write drops the cached reads it
-affects. The history requests are not tried against Tesla. Every
+affects. Every
 method raises a :class:`~aiopytedapi.cloud.exceptions.CloudError` subclass on
 failure; none returns None to mean "it failed".
 """
@@ -452,9 +452,15 @@ class EnergySiteClient:
 
         async def fetch() -> tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]:
             raw = _unwrap(await self._site_request("GET", endpoint, params=params))
+            if raw is None or raw == "":
+                return {}, ()  # Tesla's answer for a kind the site has no data for
             if not isinstance(raw, dict):
                 raise CloudResponseError(f"the {endpoint} answer is not an object")
-            series = raw.get(list_key)
+            if list_key not in raw:
+                raise CloudResponseError(f"the {endpoint} answer has no {list_key} list")
+            series = raw[list_key]
+            if series is None:
+                return raw, ()  # as Tesla answers a site without charge sessions
             if not isinstance(series, list):
                 raise CloudResponseError(f"the {endpoint} answer has no {list_key} list")
             return raw, tuple(series)
@@ -489,9 +495,15 @@ class EnergySiteClient:
         ``start`` and ``end`` are timezone-aware datetimes (either, both or
         neither; Tesla picks the period around the end, now by default).
         ``time_zone`` is an IANA name, the site's own when None. Reads are
-        cached for :data:`HISTORY_CACHE_SECONDS`. Raises ValueError for
-        invalid input and :class:`CloudResponseError` when the site has no
-        time zone or the answer has no ``time_series`` list."""
+        cached for :data:`HISTORY_CACHE_SECONDS`.
+
+        ``series`` is Tesla's ``time_series`` list, and for the ``backup``
+        kind its ``events`` list (each a ``timestamp`` and a ``duration``;
+        ``raw`` also has ``total_events``). A kind the site has no data for
+        gives an empty ``series`` (Tesla answers the time-of-use kinds with
+        an empty answer on a site without a time-of-use plan). Raises
+        ValueError for invalid input and :class:`CloudResponseError` when the
+        site has no time zone or the answer has no such list."""
         if kind not in HISTORY_KINDS:
             raise ValueError(f"kind must be one of {', '.join(HISTORY_KINDS)}")
         if period not in HISTORY_PERIODS:
@@ -499,7 +511,8 @@ class EnergySiteClient:
         dates = _history_range(start, end)
         zone = await self._history_zone(time_zone)
         params = {"kind": kind, "period": period, "time_zone": zone, **dates}
-        raw, series = await self._history("calendar_history", params, "time_series", force)
+        list_key = "events" if kind == "backup" else "time_series"
+        raw, series = await self._history("calendar_history", params, list_key, force)
         return SiteHistory(kind, period, zone, series, raw)
 
     async def get_charge_sessions(
@@ -507,8 +520,9 @@ class EnergySiteClient:
     ) -> SiteHistory:
         """Wall Connector charge sessions between two timezone-aware
         datetimes (``telemetry_history?kind=charge``); ``series`` is Tesla's
-        ``charge_history`` list. ``time_zone`` is an IANA name, the site's own
-        when None. Raises like :meth:`get_history`."""
+        ``charge_history`` list, empty for a site without sessions.
+        ``time_zone`` is an IANA name, the site's own when None. Raises like
+        :meth:`get_history`."""
         dates = _history_range(start, end)
         if len(dates) != 2:
             raise ValueError("start and end are required")
