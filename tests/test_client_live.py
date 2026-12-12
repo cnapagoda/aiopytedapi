@@ -23,6 +23,12 @@ from aiopytedapi._proto import tedapi_pb2 as pb
 from aiopytedapi.models import MAX_PRIORITY, BackupEvents, ManualBackupEvent, validate_battery_dispatch
 from aiopytedapi.queries import CAPTURES, QUERIES, QueryRole, get_query
 
+
+def test_pw2_cell_temperature_signals_are_requested() -> None:
+    variables = json.loads(get_query(QueryRole.DEVICE_CONTROLLER_FULL).variables)
+    assert "POD_MinCellTemp" in variables["msaSignals"]
+    assert "POD_MaxCellTemp" in variables["msaSignals"]
+
 from .conftest import DIN, FakeTransport, error_answer
 
 COMMAND_PREFIX = "0802120220011a0a0a08544553545f44494e"
