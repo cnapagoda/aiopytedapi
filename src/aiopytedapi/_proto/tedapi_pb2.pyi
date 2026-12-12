@@ -978,8 +978,110 @@ class TEGAPIGetDelayBatteryCalibrationStatusResponse(_message.Message):
     max_calibration_delays: int
     def __init__(self, calibration_delays_left: _Optional[int] = ..., calibration_delay_remaining_seconds: _Optional[int] = ..., max_calibration_delays: _Optional[int] = ...) -> None: ...
 
+class ControllableDeviceProgram_Key(_message.Message):
+    __slots__ = ("device_id", "priority")
+    class Priority(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        PRIORITY_INVALID: _ClassVar[ControllableDeviceProgram_Key.Priority]
+        PRIORITY_CUSTOMER_DEFAULT: _ClassVar[ControllableDeviceProgram_Key.Priority]
+        PRIORITY_CUSTOMER_AUTOMATIC: _ClassVar[ControllableDeviceProgram_Key.Priority]
+        PRIORITY_CUSTOMER_OVERRIDE: _ClassVar[ControllableDeviceProgram_Key.Priority]
+    PRIORITY_INVALID: ControllableDeviceProgram_Key.Priority
+    PRIORITY_CUSTOMER_DEFAULT: ControllableDeviceProgram_Key.Priority
+    PRIORITY_CUSTOMER_AUTOMATIC: ControllableDeviceProgram_Key.Priority
+    PRIORITY_CUSTOMER_OVERRIDE: ControllableDeviceProgram_Key.Priority
+    DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
+    PRIORITY_FIELD_NUMBER: _ClassVar[int]
+    device_id: str
+    priority: ControllableDeviceProgram_Key.Priority
+    def __init__(self, device_id: _Optional[str] = ..., priority: _Optional[_Union[ControllableDeviceProgram_Key.Priority, str]] = ...) -> None: ...
+
+class ControllableDeviceProgram_Settings(_message.Message):
+    __slots__ = ("contactor_state",)
+    class ContactorState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        CONTACTOR_STATE_INVALID: _ClassVar[ControllableDeviceProgram_Settings.ContactorState]
+        CONTACTOR_STATE_OPEN: _ClassVar[ControllableDeviceProgram_Settings.ContactorState]
+        CONTACTOR_STATE_CLOSED: _ClassVar[ControllableDeviceProgram_Settings.ContactorState]
+    CONTACTOR_STATE_INVALID: ControllableDeviceProgram_Settings.ContactorState
+    CONTACTOR_STATE_OPEN: ControllableDeviceProgram_Settings.ContactorState
+    CONTACTOR_STATE_CLOSED: ControllableDeviceProgram_Settings.ContactorState
+    CONTACTOR_STATE_FIELD_NUMBER: _ClassVar[int]
+    contactor_state: ControllableDeviceProgram_Settings.ContactorState
+    def __init__(self, contactor_state: _Optional[_Union[ControllableDeviceProgram_Settings.ContactorState, str]] = ...) -> None: ...
+
+class ControllableDeviceProgram_Schedule_Boundary(_message.Message):
+    __slots__ = ("static_condition", "timestamp", "islanding_state", "state_of_energy")
+    class StaticCondition(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        STATIC_CONDITION_INVALID: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.StaticCondition]
+        STATIC_CONDITION_ALWAYS: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.StaticCondition]
+        STATIC_CONDITION_NEVER: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.StaticCondition]
+    STATIC_CONDITION_INVALID: ControllableDeviceProgram_Schedule_Boundary.StaticCondition
+    STATIC_CONDITION_ALWAYS: ControllableDeviceProgram_Schedule_Boundary.StaticCondition
+    STATIC_CONDITION_NEVER: ControllableDeviceProgram_Schedule_Boundary.StaticCondition
+    class IslandingState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        ISLANDING_STATE_INVALID: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.IslandingState]
+        ISLANDING_STATE_ON_GRID: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.IslandingState]
+        ISLANDING_STATE_OFF_GRID: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.IslandingState]
+    ISLANDING_STATE_INVALID: ControllableDeviceProgram_Schedule_Boundary.IslandingState
+    ISLANDING_STATE_ON_GRID: ControllableDeviceProgram_Schedule_Boundary.IslandingState
+    ISLANDING_STATE_OFF_GRID: ControllableDeviceProgram_Schedule_Boundary.IslandingState
+    class StateOfEnergy(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        STATE_OF_ENERGY_INVALID: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.StateOfEnergy]
+        STATE_OF_ENERGY_ABOVE_BACKUP_RESERVE: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.StateOfEnergy]
+        STATE_OF_ENERGY_BELOW_BACKUP_RESERVE: _ClassVar[ControllableDeviceProgram_Schedule_Boundary.StateOfEnergy]
+    STATE_OF_ENERGY_INVALID: ControllableDeviceProgram_Schedule_Boundary.StateOfEnergy
+    STATE_OF_ENERGY_ABOVE_BACKUP_RESERVE: ControllableDeviceProgram_Schedule_Boundary.StateOfEnergy
+    STATE_OF_ENERGY_BELOW_BACKUP_RESERVE: ControllableDeviceProgram_Schedule_Boundary.StateOfEnergy
+    STATIC_CONDITION_FIELD_NUMBER: _ClassVar[int]
+    TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
+    ISLANDING_STATE_FIELD_NUMBER: _ClassVar[int]
+    STATE_OF_ENERGY_FIELD_NUMBER: _ClassVar[int]
+    static_condition: ControllableDeviceProgram_Schedule_Boundary.StaticCondition
+    timestamp: _timestamp_pb2.Timestamp
+    islanding_state: ControllableDeviceProgram_Schedule_Boundary.IslandingState
+    state_of_energy: ControllableDeviceProgram_Schedule_Boundary.StateOfEnergy
+    def __init__(self, static_condition: _Optional[_Union[ControllableDeviceProgram_Schedule_Boundary.StaticCondition, str]] = ..., timestamp: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., islanding_state: _Optional[_Union[ControllableDeviceProgram_Schedule_Boundary.IslandingState, str]] = ..., state_of_energy: _Optional[_Union[ControllableDeviceProgram_Schedule_Boundary.StateOfEnergy, str]] = ...) -> None: ...
+
+class ControllableDeviceProgram_Schedule(_message.Message):
+    __slots__ = ("start", "end", "expiry")
+    START_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    EXPIRY_FIELD_NUMBER: _ClassVar[int]
+    start: ControllableDeviceProgram_Schedule_Boundary
+    end: ControllableDeviceProgram_Schedule_Boundary
+    expiry: ControllableDeviceProgram_Schedule_Boundary
+    def __init__(self, start: _Optional[_Union[ControllableDeviceProgram_Schedule_Boundary, _Mapping]] = ..., end: _Optional[_Union[ControllableDeviceProgram_Schedule_Boundary, _Mapping]] = ..., expiry: _Optional[_Union[ControllableDeviceProgram_Schedule_Boundary, _Mapping]] = ...) -> None: ...
+
+class ControllableDeviceProgram(_message.Message):
+    __slots__ = ("key", "settings", "schedule")
+    KEY_FIELD_NUMBER: _ClassVar[int]
+    SETTINGS_FIELD_NUMBER: _ClassVar[int]
+    SCHEDULE_FIELD_NUMBER: _ClassVar[int]
+    key: ControllableDeviceProgram_Key
+    settings: ControllableDeviceProgram_Settings
+    schedule: ControllableDeviceProgram_Schedule
+    def __init__(self, key: _Optional[_Union[ControllableDeviceProgram_Key, _Mapping]] = ..., settings: _Optional[_Union[ControllableDeviceProgram_Settings, _Mapping]] = ..., schedule: _Optional[_Union[ControllableDeviceProgram_Schedule, _Mapping]] = ...) -> None: ...
+
+class TEGAPIGetControllableDeviceProgramsRequest(_message.Message):
+    __slots__ = ("device_ids",)
+    DEVICE_IDS_FIELD_NUMBER: _ClassVar[int]
+    device_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, device_ids: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class TEGAPIGetControllableDeviceProgramsResponse(_message.Message):
+    __slots__ = ("active_programs", "inactive_programs")
+    ACTIVE_PROGRAMS_FIELD_NUMBER: _ClassVar[int]
+    INACTIVE_PROGRAMS_FIELD_NUMBER: _ClassVar[int]
+    active_programs: _containers.RepeatedCompositeFieldContainer[ControllableDeviceProgram]
+    inactive_programs: _containers.RepeatedCompositeFieldContainer[ControllableDeviceProgram]
+    def __init__(self, active_programs: _Optional[_Iterable[_Union[ControllableDeviceProgram, _Mapping]]] = ..., inactive_programs: _Optional[_Iterable[_Union[ControllableDeviceProgram, _Mapping]]] = ...) -> None: ...
+
 class TEGMessages(_message.Message):
-    __slots__ = ("setIslandModeRequest", "setIslandModeResponse", "triggerIslandingBlackStartRequest", "triggerIslandingBlackStartResponse", "dispatch_battery_power_request", "dispatch_battery_power_response", "schedule_manual_backup_event_request", "schedule_manual_backup_event_response", "cancel_manual_backup_event_request", "cancel_manual_backup_event_response", "get_backup_events_request", "get_backup_events_response", "delay_battery_calibration_request", "delay_battery_calibration_response", "get_delay_battery_calibration_status_request", "get_delay_battery_calibration_status_response")
+    __slots__ = ("setIslandModeRequest", "setIslandModeResponse", "triggerIslandingBlackStartRequest", "triggerIslandingBlackStartResponse", "dispatch_battery_power_request", "dispatch_battery_power_response", "schedule_manual_backup_event_request", "schedule_manual_backup_event_response", "cancel_manual_backup_event_request", "cancel_manual_backup_event_response", "get_backup_events_request", "get_backup_events_response", "delay_battery_calibration_request", "delay_battery_calibration_response", "get_delay_battery_calibration_status_request", "get_delay_battery_calibration_status_response", "get_controllable_device_programs_request", "get_controllable_device_programs_response")
     SETISLANDMODEREQUEST_FIELD_NUMBER: _ClassVar[int]
     SETISLANDMODERESPONSE_FIELD_NUMBER: _ClassVar[int]
     TRIGGERISLANDINGBLACKSTARTREQUEST_FIELD_NUMBER: _ClassVar[int]
@@ -996,6 +1098,8 @@ class TEGMessages(_message.Message):
     DELAY_BATTERY_CALIBRATION_RESPONSE_FIELD_NUMBER: _ClassVar[int]
     GET_DELAY_BATTERY_CALIBRATION_STATUS_REQUEST_FIELD_NUMBER: _ClassVar[int]
     GET_DELAY_BATTERY_CALIBRATION_STATUS_RESPONSE_FIELD_NUMBER: _ClassVar[int]
+    GET_CONTROLLABLE_DEVICE_PROGRAMS_REQUEST_FIELD_NUMBER: _ClassVar[int]
+    GET_CONTROLLABLE_DEVICE_PROGRAMS_RESPONSE_FIELD_NUMBER: _ClassVar[int]
     setIslandModeRequest: TEGAPISetIslandModeRequest
     setIslandModeResponse: TEGAPISetIslandModeResponse
     triggerIslandingBlackStartRequest: TEGAPITriggerIslandingBlackStartRequest
@@ -1012,7 +1116,9 @@ class TEGMessages(_message.Message):
     delay_battery_calibration_response: TEGAPIDelayBatteryCalibrationResponse
     get_delay_battery_calibration_status_request: TEGAPIGetDelayBatteryCalibrationStatusRequest
     get_delay_battery_calibration_status_response: TEGAPIGetDelayBatteryCalibrationStatusResponse
-    def __init__(self, setIslandModeRequest: _Optional[_Union[TEGAPISetIslandModeRequest, _Mapping]] = ..., setIslandModeResponse: _Optional[_Union[TEGAPISetIslandModeResponse, _Mapping]] = ..., triggerIslandingBlackStartRequest: _Optional[_Union[TEGAPITriggerIslandingBlackStartRequest, _Mapping]] = ..., triggerIslandingBlackStartResponse: _Optional[_Union[TEGAPITriggerIslandingBlackStartResponse, _Mapping]] = ..., dispatch_battery_power_request: _Optional[_Union[TEGAPIDispatchBatteryPowerRequest, _Mapping]] = ..., dispatch_battery_power_response: _Optional[_Union[TEGAPIDispatchBatteryPowerResponse, _Mapping]] = ..., schedule_manual_backup_event_request: _Optional[_Union[TEGAPIScheduleManualBackupEventRequest, _Mapping]] = ..., schedule_manual_backup_event_response: _Optional[_Union[TEGAPIScheduleManualBackupEventResponse, _Mapping]] = ..., cancel_manual_backup_event_request: _Optional[_Union[TEGAPICancelManualBackupEventRequest, _Mapping]] = ..., cancel_manual_backup_event_response: _Optional[_Union[TEGAPICancelManualBackupEventResponse, _Mapping]] = ..., get_backup_events_request: _Optional[_Union[TEGAPIGetBackupEventsRequest, _Mapping]] = ..., get_backup_events_response: _Optional[_Union[TEGAPIGetBackupEventsResponse, _Mapping]] = ..., delay_battery_calibration_request: _Optional[_Union[TEGAPIDelayBatteryCalibrationRequest, _Mapping]] = ..., delay_battery_calibration_response: _Optional[_Union[TEGAPIDelayBatteryCalibrationResponse, _Mapping]] = ..., get_delay_battery_calibration_status_request: _Optional[_Union[TEGAPIGetDelayBatteryCalibrationStatusRequest, _Mapping]] = ..., get_delay_battery_calibration_status_response: _Optional[_Union[TEGAPIGetDelayBatteryCalibrationStatusResponse, _Mapping]] = ...) -> None: ...
+    get_controllable_device_programs_request: TEGAPIGetControllableDeviceProgramsRequest
+    get_controllable_device_programs_response: TEGAPIGetControllableDeviceProgramsResponse
+    def __init__(self, setIslandModeRequest: _Optional[_Union[TEGAPISetIslandModeRequest, _Mapping]] = ..., setIslandModeResponse: _Optional[_Union[TEGAPISetIslandModeResponse, _Mapping]] = ..., triggerIslandingBlackStartRequest: _Optional[_Union[TEGAPITriggerIslandingBlackStartRequest, _Mapping]] = ..., triggerIslandingBlackStartResponse: _Optional[_Union[TEGAPITriggerIslandingBlackStartResponse, _Mapping]] = ..., dispatch_battery_power_request: _Optional[_Union[TEGAPIDispatchBatteryPowerRequest, _Mapping]] = ..., dispatch_battery_power_response: _Optional[_Union[TEGAPIDispatchBatteryPowerResponse, _Mapping]] = ..., schedule_manual_backup_event_request: _Optional[_Union[TEGAPIScheduleManualBackupEventRequest, _Mapping]] = ..., schedule_manual_backup_event_response: _Optional[_Union[TEGAPIScheduleManualBackupEventResponse, _Mapping]] = ..., cancel_manual_backup_event_request: _Optional[_Union[TEGAPICancelManualBackupEventRequest, _Mapping]] = ..., cancel_manual_backup_event_response: _Optional[_Union[TEGAPICancelManualBackupEventResponse, _Mapping]] = ..., get_backup_events_request: _Optional[_Union[TEGAPIGetBackupEventsRequest, _Mapping]] = ..., get_backup_events_response: _Optional[_Union[TEGAPIGetBackupEventsResponse, _Mapping]] = ..., delay_battery_calibration_request: _Optional[_Union[TEGAPIDelayBatteryCalibrationRequest, _Mapping]] = ..., delay_battery_calibration_response: _Optional[_Union[TEGAPIDelayBatteryCalibrationResponse, _Mapping]] = ..., get_delay_battery_calibration_status_request: _Optional[_Union[TEGAPIGetDelayBatteryCalibrationStatusRequest, _Mapping]] = ..., get_delay_battery_calibration_status_response: _Optional[_Union[TEGAPIGetDelayBatteryCalibrationStatusResponse, _Mapping]] = ..., get_controllable_device_programs_request: _Optional[_Union[TEGAPIGetControllableDeviceProgramsRequest, _Mapping]] = ..., get_controllable_device_programs_response: _Optional[_Union[TEGAPIGetControllableDeviceProgramsResponse, _Mapping]] = ...) -> None: ...
 
 class WCMessages(_message.Message):
     __slots__ = ("get_vitals_request", "get_vitals_response", "get_lifetime_stats_request", "get_lifetime_stats_response")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import math
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -232,3 +233,63 @@ def test_authorized_clients_model(key: RsaKey) -> None:
     assert full["clients"][0]["public_key"] == base64.b64encode(key.public_key_der).decode()
     assert full["clients"][1]["public_key"] is None and full["clients"][1]["description"] is None
     assert clients.find(key.fingerprint[:10].upper()) == [first]
+
+
+# ── SettingsCapture ─────────────────────────────────────────────────
+
+
+def test_settings_capture_round_trips_through_json() -> None:
+    import json
+
+    from aiopytedapi import config_updates as cu
+    from aiopytedapi.models import SettingsCapture
+
+    values = {
+        cu.RESERVE_PATH: 9.75,
+        cu.MODE_PATH: "backup",
+        cu.GRID_CHARGING_PATH: None,
+        cu.SOLAR_CURTAILMENT_PATH: True,
+    }
+    capture = SettingsCapture(values)
+    data = json.loads(json.dumps(capture.to_dict()))
+    assert data == {"version": 1, "values": values}
+    assert SettingsCapture.from_dict(data) == capture
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"version": 2, "values": {}},
+        {"version": True, "values": {}},
+        {"values": {}},
+        {"version": 1},
+        {"version": 1, "values": []},
+        {"version": 1, "values": {"vin": "x"}},
+        [],
+        "x",
+        None,
+    ],
+)
+def test_settings_capture_from_dict_rejects(data: Any) -> None:
+    from aiopytedapi.models import SettingsCapture
+
+    with pytest.raises(ValueError, match=r"settings capture|capturable"):
+        SettingsCapture.from_dict(data)
+
+
+def test_settings_capture_rejects_an_unknown_path_and_cannot_be_changed() -> None:
+    import dataclasses
+
+    from aiopytedapi import config_updates as cu
+    from aiopytedapi.models import SettingsCapture
+
+    with pytest.raises(ValueError, match="not a capturable"):
+        SettingsCapture({"vin": 1})
+    source = {cu.MODE_PATH: "backup"}
+    capture = SettingsCapture(source)
+    source[cu.MODE_PATH] = "autonomous"  # the capture holds a copy
+    assert capture.values[cu.MODE_PATH] == "backup"
+    with pytest.raises(TypeError):
+        capture.values[cu.MODE_PATH] = "x"  # type: ignore[index]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        capture.values = {}  # type: ignore[misc]

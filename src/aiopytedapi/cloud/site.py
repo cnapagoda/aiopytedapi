@@ -11,6 +11,10 @@ endpoints of TeslaPy's ``endpoints.json`` (MIT, Tim Dorssers), all under
 * :meth:`~EnergySiteClient.get_site_info`: ``GET site_info?language=en`` (SITE_CONFIG)
 * :meth:`~EnergySiteClient.get_live_status`: ``GET live_status?counter=n&language=en`` (SITE_DATA)
 * :meth:`~EnergySiteClient.get_tariff`: ``GET tariff_rate`` (SITE_TARIFF)
+* :meth:`~EnergySiteClient.get_history`: ``GET calendar_history?kind=..&period=..&time_zone=..``
+  (CALENDAR_HISTORY_DATA; start_date and end_date optional)
+* :meth:`~EnergySiteClient.get_charge_sessions`: ``GET telemetry_history?kind=charge&..``
+  (ENERGY_SITE_TELEMETRY_HISTORY; Wall Connector charge sessions)
 * :meth:`~EnergySiteClient.set_reserve`: ``POST backup`` (BACKUP_RESERVE)
 * :meth:`~EnergySiteClient.set_mode`: ``POST operation`` (OPERATION_MODE)
 * :meth:`~EnergySiteClient.set_grid_charging`, :meth:`~EnergySiteClient.set_grid_export`:
@@ -20,7 +24,8 @@ endpoints of TeslaPy's ``endpoints.json`` (MIT, Tim Dorssers), all under
 * :meth:`~EnergySiteClient.set_tariff`: ``POST time_of_use_settings`` (TIME_OF_USE_SETTINGS)
 
 Reads are cached as pypowerwall caches them (site_info 59 s, the others 5 s
-by default); a settings write drops the cached reads it affects. Every
+by default, history 300 s); a settings write drops the cached reads it
+affects. Every
 method raises a :class:`~aiopytedapi.cloud.exceptions.CloudError` subclass on
 failure; none returns None to mean "it failed".
 """
@@ -32,11 +37,13 @@ import json
 import logging
 import math
 import time
-from typing import Any, Awaitable, Callable, Mapping, Optional, Union
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Tuple, Union
 
 from .._sync import LazyLock
+from .api import CloudApi, EnergySite
 from .exceptions import CloudCommandError, CloudError, CloudResponseError, CloudSiteNotFoundError
-from .owner_api import EnergySite, OwnerApi
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,6 +59,24 @@ COUNTER_MAX = 64
 SITE_RECOVERY_COOLDOWN = 60.0
 #: The grid export rules Tesla takes.
 GRID_EXPORT_RULES = ("battery_ok", "pv_only", "never")
+#: The ``kind`` values of calendar_history that need no extra parameters
+#: (TeslaPy's list, without "savings", which also takes a tariff).
+HISTORY_KINDS = (
+    "backup",
+    "energy",
+    "power",
+    "self_consumption",
+    "soe",
+    "time_of_use_energy",
+    "time_of_use_self_consumption",
+)
+#: The ``period`` values of calendar_history ("week" is listed by pypowerwall's
+#: Fleet API client, not by TeslaPy).
+HISTORY_PERIODS = ("day", "week", "month", "year", "lifetime")
+#: How long a history read is reused.
+HISTORY_CACHE_SECONDS = 300.0
+#: How many history reads are kept; the oldest is dropped beyond this.
+HISTORY_CACHE_ENTRIES = 32
 _ACCEPTED = (200, 201)
 _ON = ("on", "yes")
 _OFF = ("off", "no")
@@ -59,6 +84,7 @@ _OFF = ("off", "no")
 _SITE_INFO = "site_info"
 _LIVE_STATUS = "live_status"
 _TARIFF = "tariff"
+_HISTORY = "history:"
 
 #: Called when the client moves to another site because Tesla no longer
 #: lists the selected one: save the new site ID to keep using it.
@@ -86,6 +112,61 @@ def _number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+@dataclass(frozen=True)
+class SiteHistory:
+    """An answer of Tesla's history requests: calendar history (``kind`` and
+    ``period`` as asked) or Wall Connector charge sessions (``period`` is "").
+
+    ``series`` holds Tesla's entries as given, in Tesla's order; ``raw`` is the
+    unwrapped answer, for fields this class does not model."""
+
+    kind: str
+    period: str
+    time_zone: str
+    series: Tuple[Mapping[str, Any], ...]
+    raw: Mapping[str, Any]
+
+    def total(self, key: str) -> float:
+        """The sum of ``key`` over the series, counting only finite numbers
+        (a bool is not a number); 0.0 when no entry has it."""
+        total = 0.0
+        for entry in self.series:
+            value = entry.get(key) if isinstance(entry, Mapping) else None
+            if isinstance(value, (int, float)) and _number(value):
+                total += value
+        return total
+
+    def to_dict(self) -> Dict[str, Any]:
+        """The history as plain data (copies of the series entries and raw)."""
+        return {
+            "kind": self.kind,
+            "period": self.period,
+            "time_zone": self.time_zone,
+            "series": [dict(entry) if isinstance(entry, Mapping) else entry for entry in self.series],
+            "raw": dict(self.raw),
+        }
+
+
+def _history_date(value: datetime, name: str) -> str:
+    """``value`` as Tesla expects it (TeslaPy's ``2021-02-28T07:59:59.999Z``):
+    UTC, to the millisecond. Raises ValueError for a naive datetime."""
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be a timezone-aware datetime")
+    utc = value.astimezone(timezone.utc)
+    return f"{utc:%Y-%m-%dT%H:%M:%S}.{utc.microsecond // 1000:03d}Z"
+
+
+def _history_range(start: Optional[datetime], end: Optional[datetime]) -> Dict[str, str]:
+    params: Dict[str, str] = {}
+    if start is not None:
+        params["start_date"] = _history_date(start, "start")
+    if end is not None:
+        params["end_date"] = _history_date(end, "end")
+    if start is not None and end is not None and start > end:
+        raise ValueError("start must not be after end")
+    return params
+
+
 class EnergySiteClient:
     """The Owner API client for one energy site, as pypowerwall's cloud mode
     uses it.
@@ -104,7 +185,7 @@ class EnergySiteClient:
 
     def __init__(
         self,
-        api: OwnerApi,
+        api: CloudApi,
         *,
         site_id: int | None = None,
         cache_seconds: float = DEFAULT_CACHE_SECONDS,
@@ -125,7 +206,7 @@ class EnergySiteClient:
         self._counter = 0
 
     @property
-    def api(self) -> OwnerApi:
+    def api(self) -> CloudApi:
         return self._api
 
     @property
@@ -352,6 +433,104 @@ class EnergySiteClient:
         result: dict[str, Any] = await self._cached(_TARIFF, self._cache_seconds, force, fetch)
         return result
 
+    async def _history_zone(self, time_zone: Optional[str]) -> str:
+        if time_zone is not None:
+            if not isinstance(time_zone, str) or not time_zone:
+                raise ValueError("time_zone must be an IANA time zone name")
+            return time_zone
+        zone = (await self.get_site_info()).get("installation_time_zone")
+        if not isinstance(zone, str) or not zone:
+            raise CloudResponseError("the site has no time zone: pass time_zone")
+        return zone
+
+    async def _history(
+        self, endpoint: str, params: Dict[str, str], list_key: str, force: bool
+    ) -> tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]:
+        """One history request, cached per distinct request: Tesla's unwrapped
+        answer and the list under ``list_key``."""
+        name = _HISTORY + endpoint + "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+
+        async def fetch() -> tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]:
+            raw = _unwrap(await self._site_request("GET", endpoint, params=params))
+            if raw is None or raw == "":
+                return {}, ()  # Tesla's answer for a kind the site has no data for
+            if not isinstance(raw, dict):
+                raise CloudResponseError(f"the {endpoint} answer is not an object")
+            if list_key not in raw:
+                raise CloudResponseError(f"the {endpoint} answer has no {list_key} list")
+            series = raw[list_key]
+            if series is None:
+                return raw, ()  # as Tesla answers a site without charge sessions
+            if not isinstance(series, list):
+                raise CloudResponseError(f"the {endpoint} answer has no {list_key} list")
+            return raw, tuple(series)
+
+        result: tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]] = await self._cached(
+            name, HISTORY_CACHE_SECONDS, force, fetch
+        )
+        self._trim_history()
+        return result
+
+    def _trim_history(self) -> None:
+        """Keep at most HISTORY_CACHE_ENTRIES history reads, dropping the oldest."""
+        names = sorted((n for n in self._cache if n.startswith(_HISTORY)), key=lambda n: self._cache[n][0])
+        for name in names[: max(0, len(names) - HISTORY_CACHE_ENTRIES)]:
+            del self._cache[name]
+            self._locks.pop(name, None)
+
+    async def get_history(
+        self,
+        kind: str,
+        period: str = "day",
+        *,
+        start: Optional[datetime] = None,
+        end: Optional[datetime] = None,
+        time_zone: Optional[str] = None,
+        force: bool = False,
+    ) -> SiteHistory:
+        """Energy, backup, power or charge-level history from Tesla's cloud
+        (``calendar_history``); the gateway keeps none. ``kind`` is one of
+        :data:`HISTORY_KINDS`, ``period`` one of :data:`HISTORY_PERIODS`.
+
+        ``start`` and ``end`` are timezone-aware datetimes (either, both or
+        neither; Tesla picks the period around the end, now by default).
+        ``time_zone`` is an IANA name, the site's own when None. Reads are
+        cached for :data:`HISTORY_CACHE_SECONDS`.
+
+        ``series`` is Tesla's ``time_series`` list, and for the ``backup``
+        kind its ``events`` list (each a ``timestamp`` and a ``duration``;
+        ``raw`` also has ``total_events``). A kind the site has no data for
+        gives an empty ``series`` (Tesla answers the time-of-use kinds with
+        an empty answer on a site without a time-of-use plan). Raises
+        ValueError for invalid input and :class:`CloudResponseError` when the
+        site has no time zone or the answer has no such list."""
+        if kind not in HISTORY_KINDS:
+            raise ValueError(f"kind must be one of {', '.join(HISTORY_KINDS)}")
+        if period not in HISTORY_PERIODS:
+            raise ValueError(f"period must be one of {', '.join(HISTORY_PERIODS)}")
+        dates = _history_range(start, end)
+        zone = await self._history_zone(time_zone)
+        params = {"kind": kind, "period": period, "time_zone": zone, **dates}
+        list_key = "events" if kind == "backup" else "time_series"
+        raw, series = await self._history("calendar_history", params, list_key, force)
+        return SiteHistory(kind, period, zone, series, raw)
+
+    async def get_charge_sessions(
+        self, start: datetime, end: datetime, *, time_zone: Optional[str] = None, force: bool = False
+    ) -> SiteHistory:
+        """Wall Connector charge sessions between two timezone-aware
+        datetimes (``telemetry_history?kind=charge``); ``series`` is Tesla's
+        ``charge_history`` list, empty for a site without sessions.
+        ``time_zone`` is an IANA name, the site's own when None. Raises like
+        :meth:`get_history`."""
+        dates = _history_range(start, end)
+        if len(dates) != 2:
+            raise ValueError("start and end are required")
+        zone = await self._history_zone(time_zone)
+        params = {"kind": "charge", "time_zone": zone, **dates}
+        raw, series = await self._history("telemetry_history", params, "charge_history", force)
+        return SiteHistory("charge", "", zone, series, raw)
+
     async def get_mode(self, force: bool = False) -> str | None:
         """The operation mode (``default_real_mode``: self_consumption,
         autonomous, backup), or None when the site reports none."""
@@ -500,8 +679,13 @@ __all__ = [
     "COUNTER_MAX",
     "DEFAULT_CACHE_SECONDS",
     "GRID_EXPORT_RULES",
+    "HISTORY_CACHE_ENTRIES",
+    "HISTORY_CACHE_SECONDS",
+    "HISTORY_KINDS",
+    "HISTORY_PERIODS",
     "SITE_INFO_SECONDS",
     "SITE_RECOVERY_COOLDOWN",
     "EnergySiteClient",
     "SiteCallback",
+    "SiteHistory",
 ]

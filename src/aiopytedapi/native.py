@@ -91,6 +91,15 @@ class NativeApi:
         self._token = token
         self._token_time = time.monotonic()
 
+    def adopt_token(self, token: str) -> None:
+        """Use a session token another connection to the same gateway just
+        got from a customer login, instead of logging in again. The gateway
+        refusing it later leads to one login of this object's own."""
+        if not token:
+            raise ValueError("token must not be empty")
+        self._token = token
+        self._token_time = time.monotonic()
+
     def _token_fresh(self) -> bool:
         return self._token is not None and time.monotonic() - self._token_time < TOKEN_LIFETIME
 

@@ -11,8 +11,11 @@ import logging
 import pytest
 
 from aiopytedapi import (
+    ConfigChange,
+    ConfigValueChange,
     GatewayRejectedError,
     NotSupportedError,
+    ProgramBoundary,
     RsaKey,
     SignedConnectionRequired,
     TedapiClient,
@@ -418,3 +421,311 @@ async def test_remove_client_pinned_bytes(key: RsaKey) -> None:
     await TedapiClient(transport).remove_authorized_client(b"\x01\x02")
     # Same bytes as pypowerwall's remove_authorized_client builds.
     assert transport.sent[0].SerializeToString().hex() == COMMAND_PREFIX + "62061a040a020102"
+
+
+# ── Config preview and apply (before / after) ───────────────────────
+
+CONFIG = {"site_info": {"backup_reserve_percent": 20, "ratio": 9.75, "flag": True}, "vin": "X"}
+
+
+def reads(transport: FakeTransport) -> list[pb.MessageEnvelope]:
+    return [e for e in transport.sent if e.filestore.WhichOneof("message") == "readFileRequest"]
+
+
+def writes(transport: FakeTransport) -> list[pb.MessageEnvelope]:
+    return [e for e in transport.sent if e.filestore.WhichOneof("message") == "updateFileRequest"]
+
+
+async def test_preview_config_reads_once_and_writes_nothing() -> None:
+    transport = FakeTransport(config_answer(CONFIG))
+    change = await TedapiClient(transport).preview_config_update(
+        {"site_info.backup_reserve_percent": 30, "site_info.new": 1, "other.deep.x": 2, "site_info.flag": True}
+    )
+    assert len(transport.sent) == 1 and len(reads(transport)) == 1
+    assert (change.written, change.verified, change.confirmed, change.unconfirmed) == (False, False, None, ())
+    assert [(v.path, v.before, v.requested, v.after) for v in change.values] == [
+        ("site_info.backup_reserve_percent", 20, 30, None),
+        ("site_info.new", None, 1, None),
+        ("other.deep.x", None, 2, None),
+        ("site_info.flag", True, True, None),
+    ]
+    assert [v.path for v in change.changed] == [
+        "site_info.backup_reserve_percent",
+        "site_info.new",
+        "other.deep.x",
+    ]
+
+
+async def test_preview_config_works_on_the_wifi_connection() -> None:
+    transport = FakeTransport(config_answer(CONFIG), signed=False)
+    change = await TedapiClient(transport).preview_config_update({"vin": "Y"})
+    assert change.values[0].before == "X"
+    assert len(transport.sent) == 1
+
+
+async def test_config_update_needs_values() -> None:
+    transport = FakeTransport()
+    client = TedapiClient(transport)
+    with pytest.raises(ValueError, match="no config values"):
+        await client.preview_config_update({})
+    with pytest.raises(ValueError, match="no config values"):
+        await client.apply_config_update({})
+    assert transport.sent == []
+
+
+async def test_apply_config_needs_signed_connection_before_any_request() -> None:
+    transport = FakeTransport(signed=False)
+    with pytest.raises(SignedConnectionRequired):
+        await TedapiClient(transport).apply_config_update({"vin": "Y"})
+    assert transport.sent == []
+
+
+async def test_apply_config_nothing_to_change_sends_no_write() -> None:
+    transport = FakeTransport(config_answer(CONFIG))
+    change = await TedapiClient(transport).apply_config_update(
+        {"site_info.backup_reserve_percent": 20, "site_info.ratio": 9.750000001, "site_info.nothing": False}
+    )
+    assert (change.written, change.verified, change.confirmed, change.changed) == (False, False, None, ())
+    assert len(transport.sent) == 1 and writes(transport) == []
+
+
+async def test_apply_config_skip_unchanged_false_writes_anyway() -> None:
+    transport = FakeTransport(config_answer(CONFIG), update_ack(), config_answer(CONFIG))
+    change = await TedapiClient(transport).apply_config_update(
+        {"site_info.backup_reserve_percent": 20}, skip_unchanged=False
+    )
+    assert change.written and change.confirmed is True and change.changed == ()
+    assert len(writes(transport)) == 1
+
+
+async def test_apply_config_writes_with_the_hash_of_one_read_and_verifies(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    after = {"site_info": {"backup_reserve_percent": 30, "ratio": 9.75, "flag": True, "made": {"x": 1}}, "vin": "X"}
+    transport = FakeTransport(config_answer(CONFIG, b"H7"), update_ack(), config_answer(after, b"H8"))
+    updates = {"site_info.backup_reserve_percent": 30, "site_info.made.x": 1}
+    with caplog.at_level(logging.INFO):
+        change = await TedapiClient(transport).apply_config_update(updates)
+    kinds = [e.filestore.WhichOneof("message") for e in transport.sent]
+    assert kinds == ["readFileRequest", "updateFileRequest", "readFileRequest"]
+    assert transport.sent[1].filestore.updateFileRequest.hash == b"H7"
+    written = json.loads(transport.sent[1].filestore.updateFileRequest.file.blob)
+    assert written["site_info"]["made"] == {"x": 1} and written["site_info"]["backup_reserve_percent"] == 30
+    assert (change.written, change.verified, change.confirmed, change.unconfirmed) == (True, True, True, ())
+    assert [(v.before, v.requested, v.after) for v in change.values] == [(20, 30, 30), (None, 1, 1)]
+    assert "site_info.backup_reserve_percent, site_info.made.x" in caplog.text
+    assert "30" not in caplog.text.replace("site_info.backup_reserve_percent", "")
+
+
+async def test_apply_config_reports_what_the_gateway_did_not_keep() -> None:
+    kept = {"site_info": {"backup_reserve_percent": 20, "other": 5}}
+    transport = FakeTransport(config_answer(CONFIG), update_ack(), config_answer(kept))
+    change = await TedapiClient(transport).apply_config_update(
+        {"site_info.backup_reserve_percent": 30, "site_info.other": 5}
+    )
+    assert change.confirmed is False
+    assert change.unconfirmed == ("site_info.backup_reserve_percent",)
+
+
+async def test_apply_config_without_verify_does_not_read_back() -> None:
+    transport = FakeTransport(config_answer(CONFIG), update_ack())
+    change = await TedapiClient(transport).apply_config_update({"vin": "Y"}, verify=False)
+    assert (change.written, change.verified, change.confirmed, change.unconfirmed) == (True, False, None, ())
+    assert change.values[0].after is None
+    assert len(transport.sent) == 2
+
+
+async def test_apply_config_false_flag_dropped_by_the_gateway_is_confirmed() -> None:
+    transport = FakeTransport(config_answer(CONFIG), update_ack(), config_answer({"site_info": {}, "vin": "X"}))
+    change = await TedapiClient(transport).apply_config_update({"site_info.flag": False})
+    assert change.changed[0].before is True
+    assert change.confirmed is True
+
+
+async def test_apply_config_write_failure_propagates() -> None:
+    transport = FakeTransport(config_answer(CONFIG), error_answer(5, "hash mismatch"))
+    with pytest.raises(GatewayRejectedError):
+        await TedapiClient(transport).apply_config_update({"vin": "Y"})
+    assert len(transport.sent) == 2
+
+
+async def test_apply_config_keeps_the_result_when_the_read_back_fails(caplog: pytest.LogCaptureFixture) -> None:
+    transport = FakeTransport(config_answer(CONFIG), update_ack(), error_answer(5, "try later"))
+    with caplog.at_level(logging.WARNING):
+        change = await TedapiClient(transport).apply_config_update({"vin": "Y"})
+    # The write was acknowledged: that must not be lost to the failed read.
+    assert (change.written, change.verified, change.confirmed) == (True, False, None)
+    assert change.values[0].after is None and len(transport.sent) == 3
+    assert "could not be read back: GatewayRejectedError" in caplog.text
+    assert "try later" not in caplog.text
+
+
+async def test_apply_config_before_values_are_not_changed_by_the_write() -> None:
+    config = {"site_info": {"limits": {"a": 1}}}
+    transport = FakeTransport(config_answer(config), update_ack())
+    change = await TedapiClient(transport).apply_config_update(
+        {"site_info.limits.c": 3, "site_info.limits": {"a": 1, "b": 2}}, verify=False
+    )
+    assert change.values[1].before == {"a": 1}  # not the object the first update changed
+
+
+async def test_config_value_comparison() -> None:
+    transport = FakeTransport(config_answer(CONFIG))
+    change = await TedapiClient(transport).preview_config_update(
+        {
+            "site_info.ratio": 9.750000001,  # within tolerance
+            "site_info.flag": 1,  # a bool never equals a number
+            "site_info.backup_reserve_percent": True,
+            "site_info.missing": None,
+            "site_info.backup_reserve_percent.sub": 1,  # parent is a number
+            "vin": "X",
+        }
+    )
+    assert [v.changed for v in change.values] == [False, True, True, False, True, False]
+    assert change.values[4].before is None
+
+
+def test_config_change_to_dict() -> None:
+    value = ConfigValueChange("a.b", 1, 2, 3)
+    assert value.to_dict() == {"path": "a.b", "before": 1, "requested": 2, "after": 3, "changed": True}
+    change = ConfigChange((value, ConfigValueChange("c", None, False, None)), written=True, verified=True)
+    assert change.to_dict() == {
+        "values": [
+            value.to_dict(),
+            {"path": "c", "before": None, "requested": False, "after": None, "changed": False},
+        ],
+        "written": True,
+        "verified": True,
+        "changed": ["a.b"],
+        "unconfirmed": ["a.b"],
+        "confirmed": False,
+    }
+
+
+# ── Controllable device programs ────────────────────────────────────
+
+
+def _program(reply, device_id, priority, contactor, **boundaries):  # type: ignore[no-untyped-def]
+    program = reply.active_programs.add() if priority is not None else reply.inactive_programs.add()
+    program.key.device_id = device_id
+    program.key.priority = priority if priority is not None else 5000
+    program.settings.contactor_state = contactor
+    for name, values in boundaries.items():
+        boundary = getattr(program.schedule, name)
+        boundary.SetInParent()
+        for field, value in values.items():
+            if field == "timestamp":
+                boundary.timestamp.seconds = value
+            else:
+                setattr(boundary, field, value)
+    return program
+
+
+async def test_device_programs_request_ids() -> None:
+    transport = FakeTransport(
+        answer_with(lambda e: e.teg.get_controllable_device_programs_response.SetInParent()),
+        answer_with(lambda e: e.teg.get_controllable_device_programs_response.SetInParent()),
+        answer_with(lambda e: e.teg.get_controllable_device_programs_response.SetInParent()),
+    )
+    client = TedapiClient(transport)
+    await client.get_device_programs(["a", "b"])
+    await client.get_device_programs()
+    await client.get_device_programs([])
+    first, second, third = transport.sent
+    assert first.WhichOneof("payload") == "teg"
+    assert first.teg.WhichOneof("message") == "get_controllable_device_programs_request"
+    assert list(first.teg.get_controllable_device_programs_request.device_ids) == ["a", "b"]
+    for envelope in (second, third):
+        assert envelope.teg.WhichOneof("message") == "get_controllable_device_programs_request"
+        assert list(envelope.teg.get_controllable_device_programs_request.device_ids) == []
+    assert first.deliveryChannel == pb.DELIVERY_CHANNEL_HERMES_COMMAND
+
+
+async def test_device_programs_reply() -> None:
+    def build(envelope: pb.MessageEnvelope) -> None:
+        reply = envelope.teg.get_controllable_device_programs_response
+        _program(reply, "dev1", 20000, 2, start={"static_condition": 1}, expiry={"timestamp": 1700000000})
+        _program(reply, "dev2", 12345, 7, end={"islanding_state": 2, "state_of_energy": 1})
+        _program(reply, "dev3", None, 1, start={})
+
+    programs = await TedapiClient(FakeTransport(answer_with(build))).get_device_programs()
+    assert [p.device_id for p in programs.active] == ["dev1", "dev2"]
+    assert [p.device_id for p in programs.inactive] == ["dev3"]
+    one, two = programs.active
+    assert (one.priority, one.contactor_state) == ("customer_override", "closed")
+    assert one.start == ProgramBoundary(static_condition="always")
+    assert one.end is None
+    assert one.expiry == ProgramBoundary(timestamp=1700000000)
+    assert (two.priority, two.contactor_state) == ("unknown_12345", "unknown_7")
+    assert two.end == ProgramBoundary(islanding_state="off_grid", state_of_energy="above_backup_reserve")
+    assert two.start is None
+    # A boundary present but empty is not the same as one left out; a zero
+    # timestamp is a value, not an absence.
+    assert programs.inactive[0].start == ProgramBoundary()
+    assert programs.inactive[0].priority == "customer_default"
+
+
+async def test_device_programs_empty() -> None:
+    answer = answer_with(lambda e: e.teg.get_controllable_device_programs_response.SetInParent())
+    programs = await TedapiClient(FakeTransport(answer)).get_device_programs()
+    assert programs.active == () and programs.inactive == ()
+
+
+async def test_device_programs_zero_timestamp() -> None:
+    def build(envelope: pb.MessageEnvelope) -> None:
+        reply = envelope.teg.get_controllable_device_programs_response
+        program = _program(reply, "d", 5000, 1)
+        program.schedule.start.timestamp.SetInParent()
+
+    programs = await TedapiClient(FakeTransport(answer_with(build))).get_device_programs(["d"])
+    assert programs.active[0].start == ProgramBoundary(timestamp=0)
+
+
+async def test_device_programs_to_dict() -> None:
+    def build(envelope: pb.MessageEnvelope) -> None:
+        reply = envelope.teg.get_controllable_device_programs_response
+        _program(reply, "d", 10000, 1, start={"static_condition": 2, "timestamp": 5})
+
+    programs = await TedapiClient(FakeTransport(answer_with(build))).get_device_programs()
+    assert programs.to_dict() == {
+        "active": [
+            {
+                "device_id": "d",
+                "priority": "customer_automatic",
+                "contactor_state": "open",
+                "start": {
+                    "static_condition": "never",
+                    "timestamp": 5,
+                    "islanding_state": None,
+                    "state_of_energy": None,
+                },
+                "end": None,
+                "expiry": None,
+            }
+        ],
+        "inactive": [],
+    }
+
+
+async def test_device_programs_guards() -> None:
+    transport = FakeTransport()
+    with pytest.raises(ValueError, match="not a string"):
+        await TedapiClient(transport).get_device_programs("abc")  # type: ignore[arg-type]
+    assert transport.sent == []
+    unsigned = FakeTransport(signed=False)
+    with pytest.raises(SignedConnectionRequired):
+        await TedapiClient(unsigned).get_device_programs()
+    assert unsigned.sent == []
+
+
+async def test_device_programs_wrong_answer() -> None:
+    transport = FakeTransport(answer_with(lambda e: e.teg.dispatch_battery_power_response.SetInParent()))
+    with pytest.raises(UnexpectedResponseError):
+        await TedapiClient(transport).get_device_programs()
+
+
+async def test_device_programs_not_implemented() -> None:
+    answer = pb.MessageEnvelope()
+    answer.ParseFromString(bytes.fromhex("22170a150a13080c120f6e6f7420696d706c656d656e746564"))
+    with pytest.raises(NotSupportedError):
+        await TedapiClient(FakeTransport(answer)).get_device_programs()

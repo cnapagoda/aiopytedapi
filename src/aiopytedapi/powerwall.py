@@ -40,18 +40,34 @@ follower and classic API logic of ``TEDAPI``
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import inspect
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union, cast
+from typing import (
+    Any,
+    AsyncContextManager,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+    cast,
+)
 
 import aiohttp
 
-from . import config_updates, readings
+from . import config_updates, models, readings
 from .client import TedapiClient
 from .diagnostics import redact
+from .events import SiteWatcher
 from .exceptions import GatewayBusyError, TedapiError
 from .failover import FailoverTransport, backoff
 from .keys import RsaKey
@@ -68,7 +84,21 @@ from .local_api import (
 )
 from .local_api_stubs import STUB_ENDPOINTS, stub_endpoint
 from .meters import aggregate_neurio_data, derive_meter_config, has_remote_meter, remote_meter_readings
+from .models import ConfigChange, SettingsCapture
 from .native import NativeApi
+from .recording import (
+    CHANNEL_FOLLOWER,
+    CHANNEL_MAIN,
+    CHANNEL_NATIVE,
+    CHANNEL_NATIVE_WIFI,
+    KIND_DIN,
+    Exchange,
+    Recording,
+    RecordingNativeApi,
+    RecordingTransport,
+    ReplayNativeApi,
+    ReplayTransport,
+)
 from .snapshot import Capabilities, SiteSnapshot
 from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
 from .vitals import build_blocks, build_pw3_vitals, build_vitals, gateway_uptime
@@ -146,6 +176,17 @@ class Powerwall:
     ``/api/meters/aggregates`` are None. A gateway that wants the login
     raises :class:`~aiopytedapi.CustomerLoginRequiredError`."""
 
+    tedapi_mode: str
+    _follower_transport: Optional[Transport]
+    _native: Optional[NativeApi]
+    _native_wifi: Optional[NativeApi]
+    _cache: Dict[str, Tuple[float, Any]]
+    _locks: Dict[str, asyncio.Lock]
+    _native_retry: Dict[str, float]
+    _uptime: Optional[Dict[str, Any]]
+    _git_hash: Optional[str]
+    _recording: Optional[Recording]
+
     def __init__(
         self,
         session: aiohttp.ClientSession,
@@ -161,12 +202,7 @@ class Powerwall:
         cache_seconds: float = 5.0,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        self.host = host
-        self.cache_seconds = cache_seconds
-        self.customer_login = customer_login
-        self._follower_transport: Optional[WifiTransport] = None
-        self._native_wifi: Optional[NativeApi] = None
-        self._native: Optional[NativeApi] = None
+        self._setup(host, cache_seconds, customer_login)
         if not customer_login and password:
             raise ValueError("customer_login=False and a customer password can't be combined")
         transport: Transport
@@ -200,14 +236,82 @@ class Powerwall:
         else:
             raise ValueError("a key (signed connection) or the gateway Wi-Fi password is needed")
         self.client = TedapiClient(transport, din=din or None)
-        self._cache: Dict[str, Tuple[float, Any]] = {}
-        self._locks: Dict[str, asyncio.Lock] = {}
+
+    def _setup(self, host: str, cache_seconds: float, customer_login: bool) -> None:
+        """The state every Powerwall starts with, whether it talks to a
+        gateway or replays a recording."""
+        self.host = host
+        self.cache_seconds = cache_seconds
+        self.customer_login = customer_login
+        self._follower_transport = None
+        self._native_wifi = None
+        self._native = None
+        self._cache = {}
+        self._locks = {}
         self._cooldown_until = 0.0
-        self._native_retry: Dict[str, float] = {}
+        self._native_retry = {}
         self._follower_failures = 0
         self._follower_retry_at = 0.0
-        self._uptime: Optional[Dict[str, Any]] = None
-        self._git_hash: Optional[str] = None
+        self._uptime = None
+        self._git_hash = None
+        self._recording = None
+
+    @classmethod
+    def replay(cls, recording: Recording, *, cache_seconds: float = 5.0) -> Powerwall:
+        """A Powerwall that answers from ``recording`` (see
+        :mod:`aiopytedapi.recording`): no session, no network. It has the
+        connections the recording has channels for, and the recording's
+        ``tedapi_mode``; ``customer_login`` is true when the recording holds
+        classic API exchanges. Writes replay their recorded answers and change
+        nothing."""
+        channels = {exchange.channel for exchange in recording.exchanges}
+        pw = cls.__new__(cls)
+        pw._setup(WIFI_HOST, cache_seconds, CHANNEL_NATIVE in channels or CHANNEL_NATIVE_WIFI in channels)
+        pw.tedapi_mode = recording.mode or MODE_FULL
+        pw.client = TedapiClient(ReplayTransport(recording, CHANNEL_MAIN))
+        if CHANNEL_FOLLOWER in channels:
+            pw._follower_transport = ReplayTransport(recording, CHANNEL_FOLLOWER)
+        if CHANNEL_NATIVE in channels:
+            pw._native = ReplayNativeApi(recording, CHANNEL_NATIVE)
+        if CHANNEL_NATIVE_WIFI in channels:
+            pw._native_wifi = ReplayNativeApi(recording, CHANNEL_NATIVE_WIFI)
+        return pw
+
+    def record(self) -> AsyncContextManager[Recording]:
+        """Record the gateway's answers while the block runs. The block's reads
+        go to the gateway (the cache is cleared first); the answers of the main
+        and follower transports and of the classic API are appended to the
+        yielded :class:`~aiopytedapi.Recording`, which is **not masked**: call
+        ``masked_copy()`` and read the result before sending it anywhere. The
+        original connections are put back when the block ends, also after an
+        error. Raises RuntimeError when already recording."""
+        return self._recording_block()
+
+    @contextlib.asynccontextmanager
+    async def _recording_block(self) -> AsyncIterator[Recording]:
+        if self._recording is not None:
+            raise RuntimeError("already recording")
+        recording = Recording(mode=self.tedapi_mode, library_version=__version__)
+        client = self.client
+        originals = (client.transport, self._follower_transport, self._native, self._native_wifi)
+        if client.din:
+            # Known already (given, or fetched before): no request will ask for it.
+            recording.exchanges.append(Exchange(KIND_DIN, CHANNEL_MAIN, response=client.din))
+        self._recording = recording
+        self._invalidate()
+        self._native_retry.clear()
+        client.transport = RecordingTransport(originals[0], recording, CHANNEL_MAIN)
+        if originals[1] is not None:
+            self._follower_transport = RecordingTransport(originals[1], recording, CHANNEL_FOLLOWER)
+        if originals[2] is not None:
+            self._native = RecordingNativeApi(originals[2], recording, CHANNEL_NATIVE)
+        if originals[3] is not None:
+            self._native_wifi = RecordingNativeApi(originals[3], recording, CHANNEL_NATIVE_WIFI)
+        try:
+            yield recording
+        finally:
+            client.transport, self._follower_transport, self._native, self._native_wifi = originals
+            self._recording = None
 
     # ── Connection ──────────────────────────────────────────────────
 
@@ -222,8 +326,16 @@ class Powerwall:
     @property
     def lan_failed(self) -> bool:
         """True while the signed connection has failed over to the Wi-Fi."""
+        transport = self._failover()
+        return transport is not None and transport.lan_failed
+
+    def _failover(self) -> Optional[FailoverTransport]:
+        """The connection's failover transport, if it has one (also while
+        recording)."""
         transport = self.client.transport
-        return isinstance(transport, FailoverTransport) and transport.lan_failed
+        if isinstance(transport, RecordingTransport):
+            transport = transport.inner
+        return transport if isinstance(transport, FailoverTransport) else None
 
     def _invalidate(self, *keys: str) -> None:
         for key in keys or tuple(self._cache):
@@ -572,6 +684,12 @@ class Powerwall:
             native_aggregates=await self.get_native_meters_aggregates(force),
         )
 
+    def watch(self, *, interval: float = 10.0, alerts: bool = True) -> SiteWatcher:
+        """A :class:`~aiopytedapi.SiteWatcher` that polls this Powerwall
+        every ``interval`` seconds and reports what changed. ``interval`` must
+        be at least ``cache_seconds`` (ValueError otherwise)."""
+        return SiteWatcher(self, interval=interval, alerts=alerts)
+
     @_one_fetch_per_call
     async def capabilities(self, force: bool = False) -> Capabilities:
         """What this connection to this site can do (see
@@ -583,7 +701,7 @@ class Powerwall:
             signed=signed,
             follower_readings=not signed or self._follower_transport is not None,
             lifetime_counters=await self.get_native_meters_aggregates(force) is not None,
-            wifi_failover=isinstance(self.client.transport, FailoverTransport),
+            wifi_failover=self._failover() is not None,
         )
 
     async def diagnostics(self) -> Dict[str, Any]:
@@ -638,12 +756,41 @@ class Powerwall:
         """The grid export rule (``battery_ok``, ``pv_only``, ``never``)."""
         return readings.get_grid_export(await self.get_config(force))
 
+    @_one_fetch_per_call
+    async def get_tou_strategy(self, force: bool = False) -> Optional[str]:
+        """The time-of-use strategy (``economic`` is the one value seen in use)."""
+        return readings.get_tou_strategy(await self.get_config(force))
+
+    @_one_fetch_per_call
+    async def get_solar_curtailment(self, force: bool = False) -> Optional[bool]:
+        """Whether solar curtailment while on grid is on (False when the
+        gateway has no such key; None when the config has no ``site_info``)."""
+        return readings.get_solar_curtailment(await self.get_config(force))
+
     async def write_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Change config.json values (dotted paths) and return the config as
         written. Signed connection only; see
         :meth:`TedapiClient.update_config <aiopytedapi.TedapiClient.update_config>`."""
         try:
             return await self.client.update_config(updates)
+        finally:
+            self._invalidate("config")
+
+    async def preview_config(self, updates: Dict[str, Any]) -> ConfigChange:
+        """What :meth:`write_config` would change, without writing. Reads
+        config.json from the gateway (not the cache); both connections. See
+        :meth:`TedapiClient.preview_config_update <aiopytedapi.TedapiClient.preview_config_update>`."""
+        return await self.client.preview_config_update(updates)
+
+    async def apply_config(
+        self, updates: Dict[str, Any], *, verify: bool = True, skip_unchanged: bool = True
+    ) -> ConfigChange:
+        """Change config.json values and report before and after (a
+        :class:`ConfigChange`). Signed connection only; skips the write when
+        nothing would change, and reads the config back when ``verify``. See
+        :meth:`TedapiClient.apply_config_update <aiopytedapi.TedapiClient.apply_config_update>`."""
+        try:
+            return await self.client.apply_config_update(updates, verify=verify, skip_unchanged=skip_unchanged)
         finally:
             self._invalidate("config")
 
@@ -671,11 +818,123 @@ class Powerwall:
         await self.write_config(config_updates.grid_export_updates(mode))
         return True
 
+    async def set_tou_strategy(self, strategy: str, *, verify: bool = True) -> ConfigChange:
+        """Set the time-of-use strategy. Signed connection only; see
+        :meth:`apply_config`. The gateway is reported to accept any string, so
+        a typo sets a strategy it doesn't know (a Powerwall 3 on 26.42.2 stored
+        ``"balanced"`` and ``"economic"`` as given)."""
+        return await self.apply_config(config_updates.tou_strategy_updates(strategy), verify=verify)
+
+    async def set_solar_curtailment(self, enabled: bool, *, verify: bool = True) -> ConfigChange:
+        """Turn solar curtailment while on grid on or off. Signed connection
+        only; see :meth:`apply_config`."""
+        return await self.apply_config(config_updates.solar_curtailment_updates(enabled), verify=verify)
+
+    # ── Capture and restore settings ─────────────────────────────────
+
+    async def capture_settings(self) -> SettingsCapture:
+        """The current raw value of every setting in
+        :data:`aiopytedapi.config_updates.CAPTURED_PATHS` (None for a key the
+        config doesn't hold), from one fresh read of config.json. Works on
+        both connections."""
+        config = await self.get_config(force=True)
+        return SettingsCapture({path: models.config_path_value(config, path) for path in config_updates.CAPTURED_PATHS})
+
+    async def restore_settings(self, capture: SettingsCapture, *, verify: bool = True) -> ConfigChange:
+        """Write the values of ``capture`` back through :meth:`apply_config`
+        (nothing is written when nothing differs). A key that was absent when
+        captured can't be removed again: an on/off flag
+        (:data:`aiopytedapi.config_updates.FLAG_PATHS`) is set to False
+        instead, which the gateway is reported to treat as absent, and any
+        other absent path is left alone. Raises ValueError when that leaves
+        nothing to restore. Signed connection only."""
+        values = self._restorable(capture)
+        if not values:
+            raise ValueError("the capture holds no values to restore")
+        return await self.apply_config(values, verify=verify)
+
+    @staticmethod
+    def _restorable(capture: SettingsCapture) -> Dict[str, Any]:
+        """What a restore of ``capture`` writes (see :meth:`restore_settings`)."""
+        values: Dict[str, Any] = {}
+        for path, value in capture.values.items():
+            if value is not None:
+                values[path] = value
+            elif path in config_updates.FLAG_PATHS:
+                values[path] = False
+        return values
+
+    @contextlib.asynccontextmanager
+    async def settings_override(
+        self, updates: Dict[str, Any], *, verify: bool = True
+    ) -> AsyncIterator[SettingsCapture]:
+        """Change settings for the length of an ``async with`` block and put
+        them back afterwards. ``updates`` maps dotted config.json paths (each
+        one of :data:`aiopytedapi.config_updates.CAPTURED_PATHS`) to values,
+        built with the functions of :mod:`aiopytedapi.config_updates`; a
+        ValueError is raised before any request for an empty ``updates`` or
+        another path. On entering, the settings are captured and ``updates`` is
+        applied; the block gets the :class:`SettingsCapture`. On leaving, by
+        normal end, exception or cancellation, the captured values of the
+        overridden paths are restored (see :meth:`restore_settings`: an
+        on/off flag that was absent is set to False, and another path that was
+        absent stays as the block left it, with a warning in the log). A
+        restore failure never hides an exception
+        from the block: it is logged (paths only) and the block's exception
+        propagates; without one, the restore failure propagates. If applying
+        ``updates`` fails, a restore is still tried and the original error
+        propagates. Signed connection only.
+
+        If the process dies inside the block nothing is restored: save
+        ``capture.to_dict()`` first and call :meth:`restore_settings` after a
+        restart."""
+        if not updates:
+            raise ValueError("no settings to override")
+        unknown = [path for path in updates if path not in config_updates.CAPTURED_PATHS]
+        if unknown:
+            raise ValueError(f"not an overridable setting: {', '.join(unknown)}")
+        capture = await self.capture_settings()
+        original = SettingsCapture({path: capture.values[path] for path in updates})
+        try:
+            await self.apply_config(updates, verify=verify)
+        except BaseException:
+            await self._restore_quietly(original, verify)
+            raise
+        try:
+            yield capture
+        except BaseException:
+            await self._restore_quietly(original, verify)
+            raise
+        await self._restore_override(original, verify)
+
+    async def _restore_override(self, capture: SettingsCapture, verify: bool) -> None:
+        """Put back what an override changed; a path that can't be put back
+        (absent before, and not a flag) is named in a warning."""
+        values = self._restorable(capture)
+        stuck = [path for path in capture.values if path not in values]
+        if stuck:
+            _LOGGER.warning("These settings were not set before and can't be removed again: %s", ", ".join(stuck))
+        if values:
+            await self.apply_config(values, verify=verify)
+
+    async def _restore_quietly(self, capture: SettingsCapture, verify: bool) -> None:
+        """Restore ``capture`` and log a failure (paths and error type only)."""
+        try:
+            await self._restore_override(capture, verify)
+        except Exception as err:  # noqa: BLE001 - never hide the error being handled
+            _LOGGER.error("Restoring the settings %s failed: %s", ", ".join(capture.values), type(err).__name__)
+
     # ── Commands (signed connection) ────────────────────────────────
 
     async def get_backup_events(self) -> Dict[str, Any]:
         """``{"manual_backup": {...} | None, "backup_events": [...]}``."""
         return (await self.client.get_backup_events()).to_dict(time.time())
+
+    async def get_device_programs(self, device_ids: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+        """``{"active": [...], "inactive": [...]}``: the load programs of the
+        controllable devices (Backup Switch, smart breakers). ``device_ids``
+        limits the answer; None asks for every device."""
+        return (await self.client.get_device_programs(device_ids)).to_dict()
 
     async def schedule_max_backup(self, duration_seconds: int = 7200) -> bool:
         """Hold the battery full for ``duration_seconds`` (at least 60)."""

@@ -15,11 +15,12 @@ need the signed connection and log a WARNING when they're sent.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 import aiohttp
 
@@ -31,6 +32,7 @@ from .exceptions import (
     NotSupportedError,
     QueryError,
     SignedConnectionRequired,
+    TedapiError,
     UnexpectedResponseError,
 )
 from .inventory import BatteryInventory
@@ -48,6 +50,9 @@ from .models import (
     BackupEvents,
     CalibrationDelayStatus,
     CellularInfo,
+    ConfigChange,
+    ConfigValueChange,
+    DevicePrograms,
     IslandModeResult,
     NetworkStatus,
     Number,
@@ -56,6 +61,7 @@ from .models import (
     WallConnectorLifetimeStats,
     WallConnectorVitals,
     WifiNetwork,
+    config_path_value,
     export_limit_value,
     import_limit_value,
     validate_battery_dispatch,
@@ -213,8 +219,25 @@ class TedapiClient:
         write carries the hash of the config that was read, so the gateway
         refuses it if the config changed in between. ``updates`` maps dotted
         paths (``site_info.max_site_meter_power_ac``) to values."""
+        _, written = await self._modify_config(updates, what)
+        return cast(Dict[str, Any], written)  # only skip_unchanged can skip the write
+
+    async def _modify_config(
+        self, updates: Dict[str, Any], what: str, *, skip_unchanged: bool = False, announce: bool = False
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+        """The read-modify-write behind :meth:`_update_config`: returns the
+        values before (path to value, None when absent) and the config as
+        written, or None for the config when ``skip_unchanged`` and no value
+        would change (nothing is sent then). One read, one write. ``announce``
+        logs the written paths (never the values) at INFO just before the write."""
         self._require_signed(what)
         config, config_hash = await self._read_config()
+        # Copies: the write below changes ``config`` in place.
+        before = {path: copy.deepcopy(config_path_value(config, path)) for path in updates}
+        if skip_unchanged and not any(ConfigValueChange(p, before[p], v).changed for p, v in updates.items()):
+            return before, None
+        if announce:
+            _LOGGER.info("Writing config.json: %s", ", ".join(sorted(updates)))
         for path, value in updates.items():
             *parents, leaf = path.split(".")
             node = config
@@ -237,7 +260,7 @@ class TedapiClient:
             "updateFileResponse",
         ):
             raise UnexpectedResponseError(f"{what}: the gateway did not acknowledge the config write")
-        return config
+        return before, config
 
     async def update_config(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
         """Change config.json values and return the config as written. Signed
@@ -253,6 +276,54 @@ class TedapiClient:
         self._require_signed("writing the config")
         _LOGGER.info("Writing config.json: %s", ", ".join(sorted(updates)))
         return await self._update_config(dict(updates), "writing the config")
+
+    async def preview_config_update(self, updates: Mapping[str, Any]) -> ConfigChange:
+        """What :meth:`update_config` would change, without writing. Reads
+        config.json once and sends nothing else; both connections. ``after``
+        is None in every entry. Raises ValueError for an empty ``updates``."""
+        if not updates:
+            raise ValueError("no config values to update")
+        config, _ = await self._read_config()
+        values = tuple(ConfigValueChange(p, config_path_value(config, p), v) for p, v in updates.items())
+        return ConfigChange(values, written=False, verified=False)
+
+    async def apply_config_update(
+        self, updates: Mapping[str, Any], *, verify: bool = True, skip_unchanged: bool = True
+    ) -> ConfigChange:
+        """Change config.json values like :meth:`update_config` and report
+        before and after. Signed connection only. With ``skip_unchanged``, no
+        write is sent when no value would change. With ``verify``, config.json
+        is read once more after the write and ``after`` holds what the gateway
+        kept (check :attr:`ConfigChange.confirmed`). If that read fails the
+        write still went through: the change comes back with ``verified``
+        False instead of an error. A requested False counts as unchanged when
+        the key is absent (see :func:`~aiopytedapi.models.config_values_equal`):
+        pass ``skip_unchanged=False`` to write it anyway. Raises ValueError
+        for an empty ``updates``, SignedConnectionRequired on the Wi-Fi
+        connection, and the errors of :meth:`update_config`. The same warning
+        applies: this writes whatever it's given."""
+        if not updates:
+            raise ValueError("no config values to update")
+        what = "writing the config"
+        self._require_signed(what)
+        requested = dict(updates)
+        before, written = await self._modify_config(requested, what, skip_unchanged=skip_unchanged, announce=True)
+        if written is None:
+            values = tuple(ConfigValueChange(p, before[p], v) for p, v in requested.items())
+            return ConfigChange(values, written=False, verified=False)
+        after: Dict[str, Any] = {}
+        verified = False
+        if verify:
+            try:
+                config, _ = await self._read_config()
+            except TedapiError as err:
+                # The write was acknowledged: failing here would hide that.
+                _LOGGER.warning("The config was written but could not be read back: %s", type(err).__name__)
+            else:
+                after = {path: config_path_value(config, path) for path in requested}
+                verified = True
+        values = tuple(ConfigValueChange(p, before[p], v, after.get(p)) for p, v in requested.items())
+        return ConfigChange(values, written=True, verified=verified)
 
     # ── Live data (signed queries) ───────────────────────────────────
 
@@ -334,6 +405,29 @@ class TedapiClient:
             await self._send(envelope), "teg", "get_backup_events_response", "reading the backup events"
         )
         return BackupEvents.from_proto(reply)
+
+    async def get_device_programs(self, device_ids: Optional[Sequence[str]] = None) -> DevicePrograms:
+        """The load programs of the gateway's controllable devices (Backup
+        Switch, smart breakers), active and inactive. ``device_ids`` limits the
+        answer to those devices; None or empty asks for every device.
+        Read-only; signed connection only.
+
+        Raises ValueError for a bare string (pass a list), and NotSupportedError
+        for firmware that doesn't implement the request."""
+        if isinstance(device_ids, str):
+            raise ValueError("device_ids must be a list of device ids, not a string")
+        self._require_signed("reading the device programs")
+        envelope = self._command_envelope()
+        request = envelope.teg.get_controllable_device_programs_request
+        request.SetInParent()
+        request.device_ids.extend(device_ids or ())
+        reply = self._reply(
+            await self._send(envelope),
+            "teg",
+            "get_controllable_device_programs_response",
+            "reading the device programs",
+        )
+        return DevicePrograms.from_proto(reply)
 
     async def cancel_max_backup(self) -> None:
         """Cancel the manual backup event. Signed connection only."""

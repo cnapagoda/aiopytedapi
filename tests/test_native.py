@@ -40,6 +40,33 @@ async def test_get_logs_in_once() -> None:
     assert http.sent("GET", AGGREGATES)["headers"] == {"Authorization": "Bearer T1"}
 
 
+async def test_adopted_token_is_used_without_a_login() -> None:
+    http = FakeSession()
+    http.get(AGGREGATES, payload={"site": {}})
+    client = api(http)
+    client.adopt_token("FROM-SIGNED")
+    assert await client.get("/api/meters/aggregates") == {"site": {}}
+    assert ("POST", LOGIN) not in http.requests
+    assert http.sent("GET", AGGREGATES)["headers"] == {"Authorization": "Bearer FROM-SIGNED"}
+
+
+async def test_refused_adopted_token_leads_to_one_login() -> None:
+    http = FakeSession()
+    http.post(LOGIN, payload={"token": "OWN"})
+    http.get(AGGREGATES, status=401)
+    http.get(AGGREGATES, payload={"a": 1})
+    client = api(http)
+    client.adopt_token("FROM-SIGNED")
+    assert await client.get("/api/meters/aggregates") == {"a": 1}
+    assert len(http.requests[("POST", LOGIN)]) == 1
+    assert http.sent("GET", AGGREGATES, 1)["headers"]["Authorization"] == "Bearer OWN"
+
+
+def test_adopt_token_needs_a_token() -> None:
+    with pytest.raises(ValueError, match="token"):
+        api(FakeSession()).adopt_token("")
+
+
 async def test_relogin_when_refused_or_expired(monkeypatch: pytest.MonkeyPatch) -> None:
     http = FakeSession()
     http.post(LOGIN, payload={"token": "T1"})

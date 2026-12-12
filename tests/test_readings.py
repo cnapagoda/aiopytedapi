@@ -558,3 +558,39 @@ class TestStatusReadings:
         assert rd.site_name({"site_info": {"site_name": "Test Site"}}) == "Test Site"
         assert rd.site_name({"site_info": {"site_name": 5}}) is None
         assert rd.site_name(None) is None
+
+
+class TestTouStrategyAndSolarCurtailment:
+    def test_tou_strategy(self) -> None:
+        assert rd.get_tou_strategy({"strategy": {"TOU_mode": "economic"}}) == "economic"
+
+    @pytest.mark.parametrize(
+        "cfg",
+        [
+            {},
+            {"strategy": {}},
+            {"strategy": None},
+            {"strategy": {"TOU_mode": ""}},
+            {"strategy": {"TOU_mode": 3}},
+            None,
+            [],
+        ],
+    )
+    def test_tou_strategy_absent_or_wrong_type(self, cfg: Any) -> None:
+        assert rd.get_tou_strategy(cfg) is None
+
+    def test_solar_curtailment_on(self) -> None:
+        assert rd.get_solar_curtailment(config(on_grid_solar_curtailment_enabled=True)) is True
+
+    def test_solar_curtailment_off_or_absent_is_false(self) -> None:
+        assert rd.get_solar_curtailment(config(on_grid_solar_curtailment_enabled=False)) is False
+        assert rd.get_solar_curtailment(config()) is False
+        assert rd.get_solar_curtailment({"site_info": {}}) is False
+
+    @pytest.mark.parametrize("cfg", [{}, {"site_info": None}, {"site_info": []}, None, "x"])
+    def test_solar_curtailment_without_site_info_is_none(self, cfg: Any) -> None:
+        assert rd.get_solar_curtailment(cfg) is None
+
+    @pytest.mark.parametrize("value", ["true", 1, None])
+    def test_solar_curtailment_wrong_type_is_none(self, value: Any) -> None:
+        assert rd.get_solar_curtailment(config(on_grid_solar_curtailment_enabled=value)) is None

@@ -578,6 +578,74 @@ message TEGAPIGetDelayBatteryCalibrationStatusResponse {
   uint32 max_calibration_delays              = 3;
 }
 
+// Controllable device programs (Backup Switch, smart breakers): the load
+// programs the gateway keeps for controllable devices. Schema per
+// Teslemetry/tesla-protocol teg_api.proto, TEG fields 79/80. Read-only (the
+// update and delete messages are not part of this schema copy); not
+// hardware-validated by this library.
+message ControllableDeviceProgram_Key {
+  enum Priority {
+    PRIORITY_INVALID            = 0;
+    PRIORITY_CUSTOMER_DEFAULT   = 5000;
+    PRIORITY_CUSTOMER_AUTOMATIC = 10000;
+    PRIORITY_CUSTOMER_OVERRIDE  = 20000;
+  }
+  string device_id  = 1;
+  Priority priority = 2;
+}
+
+message ControllableDeviceProgram_Settings {
+  enum ContactorState {
+    CONTACTOR_STATE_INVALID = 0;
+    CONTACTOR_STATE_OPEN    = 1;
+    CONTACTOR_STATE_CLOSED  = 2;
+  }
+  ContactorState contactor_state = 1;
+}
+
+message ControllableDeviceProgram_Schedule_Boundary {
+  enum StaticCondition {
+    STATIC_CONDITION_INVALID = 0;
+    STATIC_CONDITION_ALWAYS  = 1;
+    STATIC_CONDITION_NEVER   = 2;
+  }
+  enum IslandingState {
+    ISLANDING_STATE_INVALID  = 0;
+    ISLANDING_STATE_ON_GRID  = 1;
+    ISLANDING_STATE_OFF_GRID = 2;
+  }
+  enum StateOfEnergy {
+    STATE_OF_ENERGY_INVALID              = 0;
+    STATE_OF_ENERGY_ABOVE_BACKUP_RESERVE = 1;
+    STATE_OF_ENERGY_BELOW_BACKUP_RESERVE = 2;
+  }
+  StaticCondition static_condition    = 1;
+  google.protobuf.Timestamp timestamp = 2;
+  IslandingState islanding_state      = 3;
+  StateOfEnergy state_of_energy       = 4;
+}
+
+message ControllableDeviceProgram_Schedule {
+  ControllableDeviceProgram_Schedule_Boundary start  = 1;
+  ControllableDeviceProgram_Schedule_Boundary end    = 2;
+  ControllableDeviceProgram_Schedule_Boundary expiry = 3;
+}
+
+message ControllableDeviceProgram {
+  ControllableDeviceProgram_Key key           = 1;
+  ControllableDeviceProgram_Settings settings = 2;
+  ControllableDeviceProgram_Schedule schedule = 3;
+}
+
+message TEGAPIGetControllableDeviceProgramsRequest {
+  repeated string device_ids = 1;
+}
+
+message TEGAPIGetControllableDeviceProgramsResponse {
+  repeated ControllableDeviceProgram active_programs   = 1;
+  repeated ControllableDeviceProgram inactive_programs = 2;
+}
+
 message TEGMessages {
   oneof message {
     TEGAPISetIslandModeRequest setIslandModeRequest                               = 3;
@@ -596,6 +664,8 @@ message TEGMessages {
     TEGAPIDelayBatteryCalibrationResponse delay_battery_calibration_response      = 76;
     TEGAPIGetDelayBatteryCalibrationStatusRequest get_delay_battery_calibration_status_request   = 77;
     TEGAPIGetDelayBatteryCalibrationStatusResponse get_delay_battery_calibration_status_response = 78;
+    TEGAPIGetControllableDeviceProgramsRequest get_controllable_device_programs_request   = 79;
+    TEGAPIGetControllableDeviceProgramsResponse get_controllable_device_programs_response = 80;
   }
 }
 

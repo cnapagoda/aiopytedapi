@@ -12,6 +12,8 @@ side (sign-in, Owner API) is in :mod:`aiopytedapi.cloud`, an optional extra.
 from __future__ import annotations
 
 from .client import NOT_IMPLEMENTED, TedapiClient
+from .doctor import Check, CheckStatus, DoctorReport, diagnose
+from .events import EventType, SiteEvent, SiteWatcher, compare_snapshots
 from .exceptions import (
     CustomerLoginRequiredError,
     GatewayAuthError,
@@ -25,6 +27,7 @@ from .exceptions import (
     NotRoutableError,
     NotSupportedError,
     QueryError,
+    ReplayMissError,
     SignedConnectionRequired,
     TedapiError,
     UnexpectedResponseError,
@@ -39,12 +42,18 @@ from .models import (
     BackupEvents,
     CalibrationDelayStatus,
     CellularInfo,
+    ConfigChange,
+    ConfigValueChange,
+    DeviceProgram,
+    DevicePrograms,
     IPv4Settings,
     IslandModeResult,
     ManualBackupEvent,
     NetworkInterfaceStatus,
     NetworkStatus,
+    ProgramBoundary,
     RadioDevice,
+    SettingsCapture,
     SiteLimits,
     SystemInfo,
     WallConnectorLifetimeStats,
@@ -54,6 +63,14 @@ from .models import (
 from .native import NativeApi
 from .powerwall import Powerwall
 from .queries import QueryRole
+from .recording import (
+    Exchange,
+    Recording,
+    RecordingNativeApi,
+    RecordingTransport,
+    ReplayNativeApi,
+    ReplayTransport,
+)
 from .scan import FoundGateway
 from .snapshot import Capabilities, EnergyCounters, Feature, GridState, SiteSnapshot
 from .transport import WIFI_HOST, SignedTransport, Transport, WifiTransport
@@ -75,8 +92,17 @@ __all__ = [
     "CalibrationDelayStatus",
     "Capabilities",
     "CellularInfo",
+    "Check",
+    "CheckStatus",
+    "ConfigChange",
+    "ConfigValueChange",
     "CustomerLoginRequiredError",
+    "DeviceProgram",
+    "DevicePrograms",
+    "DoctorReport",
     "EnergyCounters",
+    "EventType",
+    "Exchange",
     "FailoverTransport",
     "Feature",
     "FoundGateway",
@@ -98,14 +124,24 @@ __all__ = [
     "NotRoutableError",
     "NotSupportedError",
     "Powerwall",
+    "ProgramBoundary",
     "QueryError",
     "QueryRole",
     "RadioDevice",
+    "Recording",
+    "RecordingNativeApi",
+    "RecordingTransport",
+    "ReplayMissError",
+    "ReplayNativeApi",
+    "ReplayTransport",
     "RsaKey",
+    "SettingsCapture",
     "SignedConnectionRequired",
     "SignedTransport",
+    "SiteEvent",
     "SiteLimits",
     "SiteSnapshot",
+    "SiteWatcher",
     "SystemInfo",
     "TedapiClient",
     "TedapiError",
@@ -117,6 +153,8 @@ __all__ = [
     "WifiNetwork",
     "WifiTransport",
     "__version__",
+    "compare_snapshots",
+    "diagnose",
     "fingerprint",
     "public_key_bytes",
     "rsa_public_key_der",

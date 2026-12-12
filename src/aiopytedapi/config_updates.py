@@ -30,6 +30,21 @@ RESERVE_PATH = "site_info.backup_reserve_percent"
 MODE_PATH = "default_real_mode"
 GRID_CHARGING_PATH = "site_info.disallow_charge_from_grid_with_solar_installed"
 GRID_EXPORT_PATH = "site_info.customer_preferred_export_rule"
+TOU_STRATEGY_PATH = "strategy.TOU_mode"
+SOLAR_CURTAILMENT_PATH = "site_info.on_grid_solar_curtailment_enabled"
+
+#: The paths :class:`aiopytedapi.SettingsCapture` can hold.
+CAPTURED_PATHS = (
+    RESERVE_PATH,
+    MODE_PATH,
+    GRID_CHARGING_PATH,
+    GRID_EXPORT_PATH,
+    TOU_STRATEGY_PATH,
+    SOLAR_CURTAILMENT_PATH,
+)
+#: The captured paths that hold an on/off flag: restoring one that was absent
+#: writes False.
+FLAG_PATHS = (GRID_CHARGING_PATH, SOLAR_CURTAILMENT_PATH)
 
 #: The operation modes (``default_real_mode``).
 OPERATION_MODES = ("self_consumption", "backup", "autonomous")
@@ -115,3 +130,25 @@ def grid_export_updates(mode: str) -> Dict[str, str]:
     if mode not in GRID_EXPORT_MODES:
         raise ValueError(f"Invalid value for parameter 'mode': {mode}")
     return {GRID_EXPORT_PATH: mode}
+
+
+def tou_strategy_updates(strategy: str) -> Dict[str, str]:
+    """Set the time-of-use strategy: ``{"strategy.TOU_mode": strategy}``
+    (``"economic"`` is the one value seen in use). The value is written as
+    given, without surrounding whitespace, and must be a non-empty string.
+    The gateway is reported to store whatever string it is given without
+    checking it, so a typo sets a strategy the gateway doesn't know. A
+    Powerwall 3 (firmware 26.42.2) stored ``"balanced"`` and ``"economic"``."""
+    if not isinstance(strategy, str) or not strategy.strip():
+        raise ValueError("strategy must be a non-empty string")
+    return {TOU_STRATEGY_PATH: strategy.strip()}
+
+
+def solar_curtailment_updates(enabled: bool) -> Dict[str, bool]:
+    """Turn solar curtailment while on grid on (True) or off (False):
+    ``{"site_info.on_grid_solar_curtailment_enabled": enabled}``. The gateway
+    keeps the key only while it is enabled and drops it when set to false
+    (seen on a Powerwall 3, firmware 26.42.2)."""
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be True or False")
+    return {SOLAR_CURTAILMENT_PATH: enabled}
