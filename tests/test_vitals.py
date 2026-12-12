@@ -306,8 +306,11 @@ def test_tepod_available_power_from_its_module() -> None:
 def test_pw2_cell_temperatures_follow_the_paired_module() -> None:
     controller = pw2_device_controller()
     modules = controller["components"]["msa"]
+    modules.append(tepod_component("MODULE_SERIAL_3"))
     for module in modules:
-        if module.get("serialNumber") == "MODULE_SERIAL_2":
+        if module.get("serialNumber") == "MODULE_SERIAL_2" and any(
+            signal["name"].startswith("POD_") for signal in module["signals"]
+        ):
             module["signals"].extend([
                 {"name": "POD_MinCellTemp", "value": 18.5},
                 {"name": "POD_MaxCellTemp", "value": 34.2},
