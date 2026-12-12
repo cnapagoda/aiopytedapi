@@ -772,6 +772,7 @@ def _powerwall2_blocks(device_controller: Any, vin: Any) -> List[Dict[str, Any]]
             "POD_PersistentlyFaulted": None,
             "POD_available_charge_power": pod_msa.get("POD_available_charge_power"),
             "POD_available_dischg_power": pod_msa.get("POD_available_dischg_power"),
+            **{key: pod_msa[key] for key in ("POD_MinCellTemp", "POD_MaxCellTemp") if key in pod_msa},
             "POD_enable_line": None,
             "POD_nom_energy_remaining": remaining,
             "POD_nom_energy_to_be_charged": to_be_charged,

@@ -303,6 +303,37 @@ def test_tepod_available_power_from_its_module() -> None:
     assert all(not key.startswith("POD_") for key in tepinv(vitals, 2))
 
 
+def test_pw2_cell_temperatures_follow_the_paired_module() -> None:
+    controller = pw2_device_controller()
+    modules = controller["components"]["msa"]
+    modules.append(tepod_component("MODULE_SERIAL_3"))
+    for module in modules:
+        if module.get("serialNumber") == "MODULE_SERIAL_2" and any(
+            signal["name"].startswith("POD_") for signal in module["signals"]
+        ):
+            module["signals"].extend(
+                [
+                    {"name": "POD_MinCellTemp", "value": 18.5},
+                    {"name": "POD_MaxCellTemp", "value": 34.2},
+                ]
+            )
+        elif module.get("serialNumber") == "MODULE_SERIAL_3" and any(
+            signal["name"].startswith("POD_") for signal in module["signals"]
+        ):
+            module["signals"].extend(
+                [
+                    {"name": "POD_MinCellTemp", "value": -2},
+                    {"name": "POD_MaxCellTemp", "value": 0},
+                ]
+            )
+    vitals = vitals_of(controller)
+    second = vitals[f"TEPOD--{PW2_PART[2]}--PACKAGE_SERIAL_2"]
+    third = vitals[f"TEPOD--{PW2_PART[3]}--PACKAGE_SERIAL_3"]
+    assert (second["POD_MinCellTemp"], second["POD_MaxCellTemp"]) == (18.5, 34.2)
+    assert (third["POD_MinCellTemp"], third["POD_MaxCellTemp"]) == (-2, 0)
+    assert "POD_MinCellTemp" not in vitals[f"TEPOD--{PW2_PART[1]}--PACKAGE_SERIAL_1"]
+
+
 def test_tepod_without_a_paired_module_stays_none() -> None:
     controller = copy.deepcopy(PW2_DEVICE_CONTROLLER)
     controller["components"]["msa"].append(tepod_component("UNKNOWN_MODULE"))

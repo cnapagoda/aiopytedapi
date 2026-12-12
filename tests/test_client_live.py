@@ -27,13 +27,19 @@ from .conftest import DIN, FakeTransport, error_answer
 
 COMMAND_PREFIX = "0802120220011a0a0a08544553545f44494e"
 
-# sha256 of the request envelope pypowerwall 0.25.0 builds for each query
-# (recipient TEST_DIN, its V2024_06 captures plus extra signals).
+# sha256 of the request envelope (recipient TEST_DIN, V2024_06 captures
+# plus extra signals). Full device controller includes the two cell temps.
 PYPOWERWALL_QUERY_DIGESTS = {
     QueryRole.DEVICE_CONTROLLER_BASIC: "9185bf26c387f0d1f9522fac4c217b541ed6c14850b3b87da33ba0b29c4c7062",
-    QueryRole.DEVICE_CONTROLLER_FULL: "12f91d71ad4f901e710b0ff5a1c6945383c2794bfe34aa223da2b02989a76c6e",
+    QueryRole.DEVICE_CONTROLLER_FULL: "8891cd4a67c409151ba185fb02e739e0d2a350fc36562597482a380989a2c016",
     QueryRole.COMPONENTS: "9fd8e1ff98a628eb16198a5283c0b63f463c32def828d610c76f97e71d1b2aa9",
 }
+
+
+def test_pw2_cell_temperature_signals_are_requested() -> None:
+    variables = json.loads(get_query(QueryRole.DEVICE_CONTROLLER_FULL).variables)
+    assert "POD_MinCellTemp" in variables["msaSignals"]
+    assert "POD_MaxCellTemp" in variables["msaSignals"]
 
 
 def answer_with(build) -> pb.MessageEnvelope:  # type: ignore[no-untyped-def]
