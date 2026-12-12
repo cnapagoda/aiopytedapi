@@ -297,7 +297,7 @@ Installing the package adds an `aiopytedapi` command (also `python -m aiopytedap
 
 ### Which set-up works: doctor
 
-`doctor` tries each piece of a set-up once, one after another and read-only (the customer login, the DIN, one config.json read for each connection, one classic API read), and says which set-up works and what to pass to `Powerwall(...)`. It exits 0 when at least one way to read the gateway works, else 1. Tried on a Powerwall 3 (firmware 26.42.2) on the home network; the Gateway Wi-Fi and failover checks have not passed on hardware (that site has no Wi-Fi address set up).
+`doctor` tries each piece of a set-up once, one after another and read-only (the customer login, the DIN, one config.json read for each connection, one classic API read), and says which set-up works and what to pass to `Powerwall(...)`. It exits 0 when at least one way to read the gateway works, else 1. Tried on a Powerwall 3 (firmware 26.42.2) on the home network, on the gateway's own Wi-Fi, and with both (the Gateway Wi-Fi and failover checks included).
 
 ```bash
 export AIOPYTEDAPI_GW_PWD=...

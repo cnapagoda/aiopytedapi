@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: the doctor's Gateway Wi-Fi and failover checks were tried on a Powerwall 3 (firmware 26.42.2).
+
 ## 0.4.0 (2026-12-12)
 
 - **Fleet API backend** (`aiopytedapi.cloud`): `FleetApi` talks to Tesla's official Fleet API (region base URLs `FLEET_API_BASE_URLS`, token requests at `FLEET_AUTH_TOKEN_URL`, the `fleet-auth` host Tesla's documentation requires, with your application's `client_id`) with the same surface and errors as `OwnerApi`, and no app-impersonation headers. `build_fleet_auth_url()` / `exchange_fleet_code()` (the client secret is used for that one call only) / `refresh_fleet_token()` sign in and refresh. You need your own registered developer application. Site reads through `FleetApi` were tried against Tesla with an existing token; the sign-in, the code exchange and the refresh were not completed against Tesla.
