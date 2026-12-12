@@ -295,6 +295,15 @@ class SignedTransport(Transport):
             raise UnexpectedResponseError("the login answer has no token")
         self._token = token
 
+    async def sign_in(self) -> str:
+        """Make the customer login now and return its session token, for a
+        caller that also reads the classic API on the same gateway (see
+        :meth:`~aiopytedapi.native.NativeApi.adopt_token`). Raises
+        :class:`GatewayAuthError` without a password or when it is refused."""
+        await self._login()
+        assert self._token is not None  # noqa: S101 - set by a login that did not raise
+        return self._token
+
     def _auth_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"} if self._token else {}
 

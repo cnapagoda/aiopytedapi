@@ -13,7 +13,6 @@ is for the maintainer to confirm.
 from __future__ import annotations
 
 import asyncio
-import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -272,14 +271,11 @@ class _Diagnosis:
             transport = SignedTransport(self.session, self.host, self.key, password=self.customer, timeout=self.timeout)
         try:
             if transport is not None:
-                await transport._login()
+                native.adopt_token(await transport.sign_in())
             else:
                 await native.login()
         except _CAUGHT as err:
             return _failed(CUSTOMER_LOGIN, err, "customer password")
-        if transport is not None:
-            native._token = transport._token
-            native._token_time = time.monotonic()
         self.native = native
         self.login_transport = transport
         return _ok(CUSTOMER_LOGIN, f"the gateway accepts the customer login with {self.customer_source}")

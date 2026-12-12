@@ -296,7 +296,7 @@ class Recording:
         JSON. A recording that is already masked is copied unchanged."""
         if self.masked:
             return Recording.from_dict(self.to_dict())
-        redactor = Redactor([din] if din else [])
+        redactor = Redactor([din] if din else [], keep_part_numbers=True)
         for exchange in self.exchanges:
             _collect_secrets(redactor, exchange)
         masked = [_mask_exchange(redactor, exchange) for exchange in self.exchanges]

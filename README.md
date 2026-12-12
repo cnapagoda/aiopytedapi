@@ -348,7 +348,7 @@ replayed = Powerwall.replay(await Recording.load_async("recording.json"))  # no 
 
 A replay answers each request with its recorded answers in order and repeats the last one, so polling a short recording keeps working; a request with no recorded answer raises `ReplayMissError`. A replayed write replays its recorded answer and changes nothing. `RecordingTransport` and `ReplayTransport` (and `RecordingNativeApi` / `ReplayNativeApi` for the classic API) work with `TedapiClient` directly. Not tried on hardware.
 
-**Read the file before publishing it.** Masking works from key names and from the shape of Tesla's identifiers, so a value the gateway reports under a name the masker doesn't know is not masked. A number under an identifying name (the gateway's IP address) is written as 0. A recording made with `--unmasked` (or not passed through `masked_copy()`) holds the site's DINs, serial numbers, site name, network names and keys: keep it to yourself.
+**Read the file before publishing it.** Masking works from key names and from the shape of Tesla's identifiers, so a value the gateway reports under a name the masker doesn't know is not masked. A number under an identifying name (the gateway's IP address) is written as 0. A DIN keeps its part number (`1707000-11-J--**REDACTED-1**`): it names the product, and the Powerwall 3 readings are built from it. A recording made with `--unmasked` (or not passed through `masked_copy()`) holds the site's DINs, serial numbers, site name, network names and keys: keep it to yourself.
 
 ## Finding the gateway
 

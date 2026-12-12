@@ -63,6 +63,7 @@ _WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 #: A part number followed by a serial: ``1234567-00-A--SERIAL`` (a DIN) or
 #: ``1234567-00-A#SERIAL``.
 _PART_SERIAL = re.compile(r"\d{7}-\d{2}-[A-Z](?:--|#)([A-Za-z0-9_]+)")
+_PART_THEN_SERIAL = re.compile(r"(\d{7}-\d{2}-[A-Z](?:--|#))([A-Za-z0-9_]+)")
 #: Shorter values are masked where they stand, not searched for elsewhere.
 _MIN_SEARCH_LENGTH = 6
 
@@ -105,11 +106,21 @@ def _collect(data: Any, found: List[str]) -> None:
 
 
 class _Masker:
-    def __init__(self, secrets: Iterable[str]) -> None:
+    def __init__(self, secrets: Iterable[str], keep_part_numbers: bool = False) -> None:
         self._placeholders: Dict[str, str] = {}
         for value in secrets:
-            if value and value != "None" and value not in self._placeholders:
+            if not value or value == "None" or value in self._placeholders:
+                continue
+            shaped = _PART_THEN_SERIAL.fullmatch(value) if keep_part_numbers else None
+            if shaped is None:
                 self._placeholders[value] = f"**REDACTED-{len(self._placeholders) + 1}**"
+                continue
+            # A DIN keeps its part number and its form: only the serial is
+            # masked, with the placeholder the serial has everywhere else.
+            part, serial = shaped.groups()
+            if serial not in self._placeholders:
+                self._placeholders[serial] = f"**REDACTED-{len(self._placeholders) + 1}**"
+            self._placeholders[value] = part + self._placeholders[serial]
         searchable: Set[str] = {s for s in self._placeholders if len(s) >= _MIN_SEARCH_LENGTH}
         self._search = sorted(searchable, key=len, reverse=True)
 
@@ -154,10 +165,16 @@ class Redactor:
     placeholders (so the same value gets the same placeholder in all of them),
     call :meth:`add` and :meth:`collect` for every document first, then
     :meth:`apply` to each. Nothing can be added once masking has started.
+
+    ``keep_part_numbers`` leaves the part number of a DIN in place
+    (``1234567-00-A--**REDACTED-1**``): a part number names a product, not a
+    device, and readings that are built from a DIN's two halves still work
+    on the masked data.
     """
 
-    def __init__(self, secrets: Iterable[str] = ()) -> None:
+    def __init__(self, secrets: Iterable[str] = (), *, keep_part_numbers: bool = False) -> None:
         self._found: List[str] = [secret for secret in secrets if isinstance(secret, str)]
+        self._keep_part_numbers = keep_part_numbers
         self._masker: Optional[_Masker] = None
 
     def _collecting(self) -> List[str]:
@@ -175,7 +192,7 @@ class Redactor:
 
     def _ready(self) -> _Masker:
         if self._masker is None:
-            self._masker = _Masker(self._found)
+            self._masker = _Masker(self._found, self._keep_part_numbers)
         return self._masker
 
     def apply(self, data: Any) -> Any:

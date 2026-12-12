@@ -356,7 +356,15 @@ def test_wifi_needs_password(mock_http: FakeSession) -> None:
 
 async def test_login_needs_password(mock_http: FakeSession, key: RsaKey) -> None:
     with pytest.raises(GatewayAuthError, match="no password"):
-        await SignedTransport(mock_http, HOST, key)._login()  # type: ignore[arg-type]
+        await SignedTransport(mock_http, HOST, key).sign_in()  # type: ignore[arg-type]
+
+
+async def test_sign_in_returns_the_session_token(mock_http: FakeSession, key: RsaKey) -> None:
+    mock_http.post(f"https://{HOST}/api/login/Basic", payload={"token": "SESSION"})
+    transport = SignedTransport(mock_http, HOST, key, password="PW")  # type: ignore[arg-type]
+    assert await transport.sign_in() == "SESSION"
+    assert transport._auth_headers() == {"Authorization": "Bearer SESSION"}
+    assert len(mock_http.requests[("POST", f"https://{HOST}/api/login/Basic")]) == 1
 
 
 # ── Helpers ─────────────────────────────────────────────────────────

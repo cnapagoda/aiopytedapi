@@ -42,6 +42,7 @@ from aiopytedapi.recording import envelope_from_dict, envelope_to_dict, replayed
 from aiopytedapi.transport import SignedTransport
 
 from .fakes import FakeSession
+from .vitals_sites import FOLLOWER, LEADER, pw3_config, pw3_device_controller, pw3_site_components
 
 FIXTURES = Path(__file__).parent / "fixtures" / "local_api"
 CONFIG = json.loads((FIXTURES / "pw2_config.json").read_text(encoding="utf-8"))
@@ -265,7 +266,9 @@ async def test_masking_is_consistent_across_exchanges(key: RsaKey) -> None:
     recording = await record_site(key)
     masked = recording.masked_copy()  # the DIN comes from the recorded answer
     placeholder = masked.exchanges[0].response
-    assert placeholder.startswith("**REDACTED") and placeholder != DIN
+    # The part number stays, the serial is masked: still a DIN in form.
+    part, serial = DIN.split("--")
+    assert placeholder.startswith(f"{part}--**REDACTED") and serial not in placeholder
     assert all(e.response == placeholder for e in masked.exchanges if e.kind == "din")
     sent = [e for e in masked.exchanges if e.kind == "send"]
     assert {e.request["recipient"]["din"] for e in sent} == {placeholder}
@@ -276,6 +279,23 @@ async def test_masking_is_consistent_across_exchanges(key: RsaKey) -> None:
     # the request still has its signed query text and variables, byte for byte
     original = recording.exchanges[masked.exchanges.index(status)]
     assert status.request["graphql"]["query_request"] == original.request["graphql"]["query_request"]
+
+
+def test_redactor_keeps_part_numbers_only_when_asked() -> None:
+    din = "1707000-11-J--TG12000000001Z"
+    data = {"vin": din, "note": f"block TEPOD--{din} of TG12000000001Z", "meter": "1234567-00-E#METER000001"}
+    plain = Redactor()
+    plain.collect(data)
+    assert plain.apply(data)["vin"].startswith("**REDACTED")
+    keeping = Redactor(keep_part_numbers=True)
+    keeping.collect(data)
+    masked = keeping.apply(data)
+    serial = masked["vin"].split("--")[1]
+    assert masked["vin"] == f"1707000-11-J--{serial}" and serial.startswith("**REDACTED-")
+    # The serial has the same placeholder inside a DIN, in a block name and alone.
+    assert masked["note"] == f"block TEPOD--1707000-11-J--{serial} of {serial}"
+    assert masked["meter"].startswith("1234567-00-E#**REDACTED-")
+    assert "TG12000000001Z" not in json.dumps(masked) and "METER000001" not in json.dumps(masked)
 
 
 def test_the_same_value_gets_the_same_placeholder_in_keys_and_devices() -> None:
@@ -763,6 +783,83 @@ async def test_follower_exchanges_are_recorded_and_replayed(key: RsaKey) -> None
     assert isinstance(replay._follower_transport, ReplayTransport)
     assert not replay._follower_transport.signed and replay._follower_transport.routes_followers
     assert await replay._follower_components(FOLLOWER_DIN, DIN) == {"components": {}}
+
+
+class Pw3Gateway(Transport):
+    """A site with a leader and a follower Powerwall 3. The signed connection
+    answers for the leader only; the Gateway Wi-Fi also reaches the follower."""
+
+    def __init__(self, *, signed: bool) -> None:
+        self.host = "192.0.2.10" if signed else "192.168.91.1"
+        self.signed = signed
+        self.routes_followers = not signed
+        self.devices: List[Optional[str]] = []
+
+    async def get_din(self) -> str:
+        return LEADER
+
+    async def send(self, envelope: pb.MessageEnvelope, din: str, *, device: Optional[str] = None) -> pb.MessageEnvelope:
+        answer = pb.MessageEnvelope()
+        if envelope.WhichOneof("payload") == "filestore":
+            answer.filestore.readFileResponse.file.blob = json.dumps(pw3_config()).encode()
+            answer.filestore.readFileResponse.hash = b"\x01"
+            return answer
+        if envelope.graphql.query_request.query.text != get_query(QueryRole.COMPONENTS).text:
+            answer.graphql.query_response.data = json.dumps(pw3_device_controller())
+            return answer
+        self.devices.append(device)
+        if device == FOLLOWER and not self.routes_followers:
+            raise GatewayConnectionError("the signed connection does not reach a follower")
+        answer.graphql.query_response.data = json.dumps(pw3_site_components()[device or LEADER])
+        return answer
+
+
+def pw3_powerwall(key: RsaKey) -> Powerwall:
+    pw = Powerwall(FakeSession(), "192.0.2.10", key=key, gw_pwd="ABCDEFGHIJ", cache_seconds=0.0)  # type: ignore[arg-type]
+    pw.client = TedapiClient(Pw3Gateway(signed=True))
+    pw._follower_transport = Pw3Gateway(signed=False)
+    pw._native = None
+    return pw
+
+
+async def test_a_two_powerwall_3_site_replays_with_its_follower(key: RsaKey) -> None:
+    original = pw3_powerwall(key)
+    async with original.record() as recording:
+        await original.connect()
+        expected = await original.get_pw3_vitals()
+        snapshot = (await original.snapshot()).to_dict()
+    assert expected is not None
+    assert any(FOLLOWER.split("--")[1] in name for name in expected)  # the follower was read
+    assert set(original.client.transport.devices) == {LEADER}  # type: ignore[attr-defined]
+    assert set(original._follower_transport.devices) == {FOLLOWER}  # type: ignore[union-attr]
+    assert {exchange.channel for exchange in recording.exchanges} == {"main", "follower"}
+
+    replay = Powerwall.replay(Recording.from_dict(json.loads(json.dumps(recording.to_dict()))))
+    assert await replay.get_pw3_vitals() == expected
+    assert (await replay.snapshot()).to_dict() == snapshot
+
+
+async def test_a_masked_two_powerwall_3_recording_still_reads_its_follower(key: RsaKey) -> None:
+    original = pw3_powerwall(key)
+    async with original.record() as recording:
+        await original.connect()
+        expected = await original.get_pw3_vitals()
+    assert expected is not None
+    masked = Recording.from_dict(json.loads(json.dumps(recording.masked_copy(LEADER).to_dict())))
+    text = everything(masked)
+    for din in (LEADER, FOLLOWER):
+        assert din not in text and din.split("--")[1] not in text
+    vitals = await Powerwall.replay(masked).get_pw3_vitals()
+    # The same blocks under masked names (part numbers kept), so the
+    # follower's request still found its recorded answer.
+    assert vitals is not None and len(vitals) == len(expected)
+
+    def shape(names: Any) -> List[str]:
+        return sorted(name.rsplit("--", 1)[0] for name in names)
+
+    assert shape(vitals) == shape(expected)
+    follower_part = FOLLOWER.split("--")[0]
+    assert sum(name.startswith(f"TEPINV--{follower_part}--**REDACTED") for name in vitals) == 2
 
 
 # ── The file ────────────────────────────────────────────────────────
