@@ -278,6 +278,19 @@ await site.set_reserve(30)
 
 `region` is "na" (the default), "eu" or "cn". Tokens are exchanged and refreshed at `fleet-auth.prd.vn.cloud.tesla.com`, the host Tesla's Fleet API documentation requires; pass `token_url` for another one, such as China's. Registering a key through the Fleet API (`register_key`) is accepted by the types but not tried against Tesla.
 
+**Cloud relay.** Tesla's cloud can carry the signed connection's requests to the gateway (`device_command`, an endpoint Tesla does not document), so a gateway that is not on your network can still be read with a key it has verified:
+
+```python
+from aiopytedapi import TedapiClient
+from aiopytedapi.cloud import CloudRelayTransport
+
+client = TedapiClient(CloudRelayTransport(api, site_id, key))  # api: an OwnerApi or a FleetApi
+config = await client.get_config()
+inventory = await client.get_battery_inventory()
+```
+
+It only reads unless you pass `allow_commands=True`, never sends a request twice and can't address follower Powerwalls. Read on a Powerwall 3 (firmware 26.42.2) through the Fleet API and the Owner API (config.json, status, components, system info, backup events, network status, authorized clients, battery inventory, site limits; an answer took about a second). Commands have not been tried through it. A gateway that Tesla can't reach raises `GatewayConnectionError`. On the Fleet API, each request may be charged to your developer application; `Powerwall` does not use the relay.
+
 **History.** The gateway keeps no history, so energy, backup and charge history come from Tesla's cloud (read-only, cached for 5 minutes; times must be timezone-aware, and the zone defaults to the site's own). Read on one site (a Powerwall 3, no Wall Connector, no time-of-use plan) through the Owner API and the Fleet API:
 
 ```python

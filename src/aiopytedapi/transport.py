@@ -91,6 +91,23 @@ def signature_payload(din: str, expires_at: int, message: bytes) -> bytes:
     )
 
 
+def signed_message(key: RsaKey, envelope_bytes: bytes, din: str, lifetime: int) -> bytes:
+    """A serialized RoutableMessage carrying ``envelope_bytes`` for the
+    gateway ``din``: a fresh uuid and an RSA signature that expires
+    ``lifetime`` seconds from now. Nothing counts the messages, so the same
+    bytes sent twice before the expiry are carried out twice."""
+    routable = pb.RoutableMessage()
+    routable.to_destination.domain = pb.DOMAIN_ENERGY_DEVICE
+    routable.protobuf_message_as_bytes = envelope_bytes
+    routable.uuid = str(uuid.uuid4()).encode()
+    expires_at = math.ceil(time.time()) + lifetime
+    signature = key.sign(signature_payload(din, expires_at, envelope_bytes))
+    routable.signature_data.signer_identity.public_key = key.public_key_der
+    routable.signature_data.rsa_data.expires_at = expires_at
+    routable.signature_data.rsa_data.signature = signature
+    return routable.SerializeToString()
+
+
 def _routed(envelope: pb.MessageEnvelope, din: str, device: str) -> pb.MessageEnvelope:
     """``envelope`` as a request routed by the gateway ``din`` to ``device``."""
     routed = pb.MessageEnvelope()
@@ -330,16 +347,7 @@ class SignedTransport(Transport):
     def _signed_request(self, envelope_bytes: bytes, din: str) -> bytes:
         """The RoutableMessage for ``envelope_bytes``: a fresh uuid and a
         signature that expires SIGNATURE_LIFETIME seconds from now."""
-        routable = pb.RoutableMessage()
-        routable.to_destination.domain = pb.DOMAIN_ENERGY_DEVICE
-        routable.protobuf_message_as_bytes = envelope_bytes
-        routable.uuid = str(uuid.uuid4()).encode()
-        expires_at = math.ceil(time.time()) + SIGNATURE_LIFETIME
-        signature = self.key.sign(signature_payload(din, expires_at, envelope_bytes))
-        routable.signature_data.signer_identity.public_key = self.key.public_key_der
-        routable.signature_data.rsa_data.expires_at = expires_at
-        routable.signature_data.rsa_data.signature = signature
-        return routable.SerializeToString()
+        return signed_message(self.key, envelope_bytes, din, SIGNATURE_LIFETIME)
 
     async def _post(self, envelope_bytes: bytes, din: str) -> tuple[int, bytes]:
         # The RSA signature takes a few milliseconds: it's made in a worker

@@ -79,6 +79,7 @@ from .registration import (
     register_key,
     wait_for_key_state,
 )
+from .relay import RELAY_SIGNATURE_LIFETIME, CloudRelayTransport
 from .site import (
     GRID_EXPORT_RULES,
     HISTORY_KINDS,
@@ -117,6 +118,7 @@ __all__ = [
     "KEY_VERIFIED",
     "OWNER_API_BASE",
     "REDIRECT_URI",
+    "RELAY_SIGNATURE_LIFETIME",
     "SCOPES",
     "SITE_FILE",
     "SSO_BASE_URL",
@@ -126,6 +128,7 @@ __all__ = [
     "CloudCommandError",
     "CloudConnectionError",
     "CloudError",
+    "CloudRelayTransport",
     "CloudResponseError",
     "CloudSiteNotFoundError",
     "CloudTokenMissingError",

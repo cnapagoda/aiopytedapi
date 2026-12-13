@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Cloud relay** (`aiopytedapi.cloud`): `CloudRelayTransport(api, site_id, key)` sends the signed connection's requests through Tesla's cloud (`POST api/1/energy_sites/{id}/device_command`, which Tesla does not document) instead of to the gateway's address, so `TedapiClient(CloudRelayTransport(...))` reads a gateway that is not on your network. It needs a key the gateway has verified and an `OwnerApi` or `FleetApi` token; without `din=`, the DIN comes from the account's product list. Read-only unless `allow_commands=True` (a command raises `SignedConnectionRequired` and nothing is sent); a request is never sent twice; follower Powerwalls can't be addressed. Tesla answering HTTP 408 (the gateway did not answer it) is a `GatewayConnectionError`, 429/503 a `GatewayBusyError`. Signatures last `RELAY_SIGNATURE_LIFETIME` (30 s). Tried against Tesla on a Powerwall 3 (firmware 26.42.2) through the Fleet API and the Owner API: reads only (config.json, status, components, system info, backup events, device programs, network status, authorized clients, battery inventory, site limits). Commands were not tried. On the Fleet API each request may be charged to your developer application.
+- `aiopytedapi.transport.signed_message(key, envelope_bytes, din, lifetime)` builds the signed message both signed transports send.
 - Docs: the doctor's Gateway Wi-Fi and failover checks were tried on a Powerwall 3 (firmware 26.42.2).
 
 ## 0.4.0 (2026-12-12)
