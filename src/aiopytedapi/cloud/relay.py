@@ -11,11 +11,12 @@ a token for the site: an :class:`~aiopytedapi.cloud.owner_api.OwnerApi` or a
 endpoint. On the Fleet API a request may be charged to your developer
 application like any other.
 
-Tried against Tesla on a Powerwall 3 (firmware 26.42.2), through the Fleet API
-and the Owner API: reads only (config.json, the status and component queries,
-system info, backup events, the network status, the authorized clients).
-Commands that change something were not tried, and are refused here unless
-``allow_commands`` is set.
+Tried against Tesla on a Powerwall 3 (firmware 26.42.2): reads through the
+Fleet API and the Owner API (config.json, the status and component queries,
+system info, backup events, the network status, the authorized clients), and
+through the Fleet API a config.json write and a cancel max backup command.
+Dispatch, max backup and off-grid commands were not tried. Commands are
+refused here unless ``allow_commands`` is set.
 
 Nothing here logs a token, a key, the DIN or a site ID.
 """
