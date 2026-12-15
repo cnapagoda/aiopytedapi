@@ -881,6 +881,8 @@ message AuthorizationMessages {
     AuthorizationAPIRemoveAuthorizedClientResponse remove_authorized_client_response = 4;
     AuthorizationAPIListAuthorizedClientsRequest list_authorized_clients_request = 5;
     AuthorizationAPIListAuthorizedClientsResponse list_authorized_clients_response = 6;
+    AuthorizationAPIConfigureRemoteServiceRequest configure_remote_service_request = 11;
+    AuthorizationAPIConfigureRemoteServiceResponse configure_remote_service_response = 12;
   }
 }
 
@@ -949,6 +951,22 @@ message AuthorizationAPIListAuthorizedClientsRequest {
 message AuthorizationAPIListAuthorizedClientsResponse {
   repeated AuthorizationRecord clients = 1;
   bool enable_line_switch_off = 2;
+}
+
+// Remote Service Access (Tesla app: Settings > Manage Access): while it's
+// open, the gateway takes signed commands that Tesla's cloud relays, such as
+// battery dispatch on firmware 27.2.0. The gateway reports the window in the
+// device controller's system.supportMode.remoteService. Message and field
+// numbers from tesla-protocol's energy_device.v1 AuthorizationAPI.
+message AuthorizationAPIConfigureRemoteServiceRequest {
+  uint32 duration_seconds = 1;
+  string session_id = 2;
+  string requester_email = 3;
+}
+
+message AuthorizationAPIConfigureRemoteServiceResponse {
+  google.protobuf.Timestamp begin_time = 1;
+  google.protobuf.Timestamp expiry_time = 2;
 }
 
 // -------------------------------------------------------------------

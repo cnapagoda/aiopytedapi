@@ -65,7 +65,7 @@ from typing import (
 import aiohttp
 
 from . import config_updates, models, readings
-from .client import TedapiClient
+from .client import REMOTE_SERVICE_DEFAULT_SECONDS, TedapiClient
 from .diagnostics import redact
 from .events import SiteWatcher
 from .exceptions import GatewayBusyError, TedapiError
@@ -84,7 +84,7 @@ from .local_api import (
 )
 from .local_api_stubs import STUB_ENDPOINTS, stub_endpoint
 from .meters import aggregate_neurio_data, derive_meter_config, has_remote_meter, remote_meter_readings
-from .models import ConfigChange, SettingsCapture
+from .models import ConfigChange, RemoteServiceAccess, SettingsCapture
 from .native import NativeApi
 from .recording import (
     CHANNEL_FOLLOWER,
@@ -101,7 +101,7 @@ from .recording import (
 )
 from .snapshot import Capabilities, SiteSnapshot
 from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
-from .vitals import build_blocks, build_pw3_vitals, build_vitals, gateway_uptime
+from .vitals import build_blocks, build_pw3_vitals, build_vitals, escan_bus_missing, gateway_uptime
 
 try:
     from ._version import __version__
@@ -597,6 +597,16 @@ class Powerwall:
         blocks = build_blocks(await self.vitals(force), config)
         return api_system_status(status, config, blocks=blocks, device_controller=device_controller)
 
+    async def _grid_controller(self, status: Any, force: bool) -> Optional[Dict[str, Any]]:
+        """The device controller answer when the grid status needs it: only
+        when ``status`` has no ``esCan.bus`` (firmware 27.2.0), so other
+        firmware is spared the larger query."""
+        return await self.get_device_controller(force) if escan_bus_missing(status) else None
+
+    async def _api_grid_status(self, force: bool) -> Optional[Dict[str, Any]]:
+        status = await self.get_status(force)
+        return api_system_status_grid_status(status, await self._grid_controller(status, force))
+
     def _from_status(self, build: Callable[[Any], Any]) -> Callable[[bool], Awaitable[Any]]:
         async def answer(force: bool) -> Any:
             return build(await self.get_status(force))
@@ -620,7 +630,7 @@ class Powerwall:
             "/api/status": self._api_status,
             "/api/system_status": self._api_system_status,
             "/api/system_status/soe": self._from_status(api_system_status_soe),
-            "/api/system_status/grid_status": self._from_status(api_system_status_grid_status),
+            "/api/system_status/grid_status": self._api_grid_status,
             "/api/operation": self._from_config(api_operation),
             "/api/site_info": self._from_config(api_site_info),
             "/api/site_info/site_name": self._from_config(api_site_info_site_name),
@@ -671,7 +681,8 @@ class Powerwall:
     async def grid_status(self, output_type: str = "string", force: bool = False) -> Optional[Union[str, int]]:
         """The grid status: ``"UP"``, ``"DOWN"`` or ``"SYNCING"`` (or see
         :func:`aiopytedapi.readings.grid_status` for ``output_type``)."""
-        return readings.grid_status(await self.get_status(force), output_type)
+        status = await self.get_status(force)
+        return readings.grid_status(status, output_type, device_controller=await self._grid_controller(status, force))
 
     @_one_fetch_per_call
     async def system_status(self, force: bool = False) -> Optional[Dict[str, Any]]:
@@ -682,7 +693,14 @@ class Powerwall:
     async def alerts(self, alertsonly: bool = True, force: bool = False) -> List[Union[str, Dict[str, str]]]:
         """The active alerts, from the vitals and the grid status."""
         vitals = await self.vitals(force)
-        return readings.alerts(vitals, await self.get_status(force), solar_powerwall={}, alertsonly=alertsonly)
+        status = await self.get_status(force)
+        return readings.alerts(
+            vitals,
+            status,
+            solar_powerwall={},
+            alertsonly=alertsonly,
+            device_controller=await self._grid_controller(status, force),
+        )
 
     @_one_fetch_per_call
     async def get_time_remaining(self, force: bool = False) -> Optional[float]:
@@ -708,6 +726,7 @@ class Powerwall:
             alerts=await self.alerts(force=force) if alerts else None,
             firmware=_lookup(await self.get_firmware(force), ("system", "version", "text")),
             native_aggregates=await self.get_native_meters_aggregates(force),
+            device_controller=await self._grid_controller(status, force),
         )
 
     def watch(self, *, interval: float = 10.0, alerts: bool = True) -> SiteWatcher:
@@ -1014,3 +1033,24 @@ class Powerwall:
         """End a dispatch and return to the configured operation."""
         await self.client.resume_battery_operation()
         return {"resume_battery_operation": True}
+
+    @_one_fetch_per_call
+    async def remote_service_access(self, force: bool = False) -> Optional[RemoteServiceAccess]:
+        """Whether Remote Service Access is open and until when; None when
+        the gateway doesn't report it."""
+        return RemoteServiceAccess.from_device_controller(await self.get_device_controller(force))
+
+    async def open_remote_service_access(
+        self, duration_seconds: int = REMOTE_SERVICE_DEFAULT_SECONDS
+    ) -> RemoteServiceAccess:
+        """Open Remote Service Access for ``duration_seconds``: see
+        :meth:`TedapiClient.open_remote_service_access <aiopytedapi.TedapiClient.open_remote_service_access>`."""
+        access = await self.client.open_remote_service_access(duration_seconds)
+        self._invalidate("device_controller")
+        return access
+
+    async def close_remote_service_access(self) -> RemoteServiceAccess:
+        """Close Remote Service Access now."""
+        access = await self.client.close_remote_service_access()
+        self._invalidate("device_controller")
+        return access

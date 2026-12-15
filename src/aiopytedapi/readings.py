@@ -105,15 +105,19 @@ def fetch_power(aggregates: Any, sensor: str, verbose: bool = False) -> Any:
     return power(aggregates).get(sensor)
 
 
-def grid_status(status: Any, output_type: str = "string") -> Optional[Union[str, int]]:
+def grid_status(
+    status: Any, output_type: str = "string", *, device_controller: Any = None
+) -> Optional[Union[str, int]]:
     """The grid status (``Powerwall.grid_status()``) from the gateway status:
     ``"UP"``, ``"DOWN"`` or ``"SYNCING"`` (``output_type="string"``); 1, 0 or -1
     (``"numeric"``); or the ``/api/system_status/grid_status`` JSON as an
     indented, key-sorted string (``"json"``). None when the status doesn't
-    say. Raises ValueError for another ``output_type``."""
+    say. Raises ValueError for another ``output_type``. ``device_controller``
+    is needed on firmware 27.2.0 (see
+    :func:`~aiopytedapi.local_api.extract_grid_status`)."""
     if output_type not in GRID_STATUS_OUTPUT_TYPES:
         raise ValueError(f"Invalid value for parameter 'output_type': {output_type}")
-    payload = api_system_status_grid_status(status)
+    payload = api_system_status_grid_status(status, device_controller)
     if payload is None:
         return None
     if output_type == "json":
@@ -166,7 +170,12 @@ def _alerts(
 
 
 def alerts(
-    vitals: Any, status: Any = None, *, solar_powerwall: Any = None, alertsonly: bool = True
+    vitals: Any,
+    status: Any = None,
+    *,
+    solar_powerwall: Any = None,
+    alertsonly: bool = True,
+    device_controller: Any = None,
 ) -> List[Union[str, Dict[str, str]]]:
     """Active alerts (``Powerwall.alerts()``): every vitals block's ``alerts``,
     plus the grid status from ``status`` (``"SystemConnectedToGrid"`` or
@@ -176,8 +185,9 @@ def alerts(
     With ``alertsonly=False`` the vitals alerts come instead as
     ``{device: alert}`` entries after the (string) grid alert. With no vitals
     (``{}``/None), the true flags of ``solar_powerwall``'s ``pvac_alerts`` and
-    ``pvs_alerts`` (the gateway's ``/api/solar_powerwall``) are used."""
-    return _alerts(vitals, api_system_status_grid_status(status), solar_powerwall, alertsonly)
+    ``pvs_alerts`` (the gateway's ``/api/solar_powerwall``) are used.
+    ``device_controller`` as for :func:`grid_status`."""
+    return _alerts(vitals, api_system_status_grid_status(status, device_controller), solar_powerwall, alertsonly)
 
 
 def temps(vitals: Any) -> Dict[str, Any]:

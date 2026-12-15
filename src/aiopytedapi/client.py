@@ -56,6 +56,7 @@ from .models import (
     IslandModeResult,
     NetworkStatus,
     Number,
+    RemoteServiceAccess,
     SiteLimits,
     SystemInfo,
     WallConnectorLifetimeStats,
@@ -71,6 +72,12 @@ from .queries import QueryRole, get_query
 from .transport import DEFAULT_TIMEOUT, WIFI_HOST, SignedTransport, Transport, WifiTransport
 
 _LOGGER = logging.getLogger(__name__)
+
+#: Remote Service Access windows: 30 minutes by default; the Tesla app opens
+#: 30 days, the longest this library sends.
+REMOTE_SERVICE_DEFAULT_SECONDS = 1800
+REMOTE_SERVICE_MIN_SECONDS = 60
+REMOTE_SERVICE_MAX_SECONDS = 30 * 86400
 
 #: The error code a gateway answers for a request its firmware doesn't implement.
 NOT_IMPLEMENTED = 12
@@ -776,6 +783,57 @@ class TedapiClient:
         self._reply(await self._send(envelope), "authorization", "remove_authorized_client_response", "removing a key")
         _LOGGER.warning("Removed key %s", fingerprint(key)[:16])
 
+    # ── Remote Service Access ────────────────────────────────────────
+
+    async def get_remote_service_access(self) -> Optional[RemoteServiceAccess]:
+        """Whether Remote Service Access is open and until when, from the
+        device controller; None when the gateway doesn't report it.
+        Read-only; both connections."""
+        return RemoteServiceAccess.from_device_controller(await self.get_device_controller())
+
+    async def open_remote_service_access(
+        self, duration_seconds: int = REMOTE_SERVICE_DEFAULT_SECONDS
+    ) -> RemoteServiceAccess:
+        """Open Remote Service Access for ``duration_seconds`` (60 to 30
+        days), as the Tesla app's Settings > Manage Access does: the gateway
+        then takes signed commands relayed by Tesla's cloud, which firmware
+        27.2.0 needs for battery dispatch. Signed connection only.
+
+        It also lets Tesla's support reach the gateway for that time, so keep
+        the window short. An open window, also one opened in the Tesla app,
+        then ends ``duration_seconds`` from now, which may be sooner than
+        before: read :meth:`get_remote_service_access` first and leave an
+        open window alone. Tried on a Powerwall 3 (firmware 26.42.2) over the
+        local signed connection."""
+        if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
+            raise ValueError("duration_seconds must be an integer")
+        if not REMOTE_SERVICE_MIN_SECONDS <= duration_seconds <= REMOTE_SERVICE_MAX_SECONDS:
+            raise ValueError(
+                f"duration_seconds must be from {REMOTE_SERVICE_MIN_SECONDS} to {REMOTE_SERVICE_MAX_SECONDS}"
+            )
+        access = await self._configure_remote_service(duration_seconds, "opening Remote Service Access")
+        _LOGGER.warning(
+            "Remote Service Access opened for %d s (until %s)",
+            duration_seconds,
+            access.expires.isoformat() if access.expires else "unknown",
+        )
+        return access
+
+    async def close_remote_service_access(self) -> RemoteServiceAccess:
+        """Close Remote Service Access now (a window of 0 seconds), also a
+        window opened in the Tesla app. Signed connection only. Tried on a
+        Powerwall 3 (firmware 26.42.2) over the local signed connection."""
+        access = await self._configure_remote_service(0, "closing Remote Service Access")
+        _LOGGER.warning("Remote Service Access closed")
+        return access
+
+    async def _configure_remote_service(self, duration_seconds: int, what: str) -> RemoteServiceAccess:
+        self._require_signed(what)
+        envelope = self._command_envelope()
+        envelope.authorization.configure_remote_service_request.duration_seconds = duration_seconds
+        reply = self._reply(await self._send(envelope), "authorization", "configure_remote_service_response", what)
+        return RemoteServiceAccess.from_proto(reply)
+
     async def _resolve_key(self, public_key: KeyInput | RsaKey) -> bytes:
         if isinstance(public_key, str) and _FINGERPRINT_PREFIX.fullmatch(public_key.strip()):
             matches = (await self.get_authorized_clients()).find(public_key)
@@ -785,4 +843,10 @@ class TedapiClient:
         return public_key_bytes(public_key)
 
 
-__all__ = ["NOT_IMPLEMENTED", "TedapiClient"]
+__all__ = [
+    "NOT_IMPLEMENTED",
+    "REMOTE_SERVICE_DEFAULT_SECONDS",
+    "REMOTE_SERVICE_MAX_SECONDS",
+    "REMOTE_SERVICE_MIN_SECONDS",
+    "TedapiClient",
+]
