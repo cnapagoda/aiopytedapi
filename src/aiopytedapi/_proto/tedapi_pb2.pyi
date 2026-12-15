@@ -1291,20 +1291,24 @@ class EnergySiteNetMessages(_message.Message):
     def __init__(self, placeholder: _Optional[bytes] = ...) -> None: ...
 
 class AuthorizationMessages(_message.Message):
-    __slots__ = ("add_authorized_client_request", "add_authorized_client_response", "remove_authorized_client_request", "remove_authorized_client_response", "list_authorized_clients_request", "list_authorized_clients_response")
+    __slots__ = ("add_authorized_client_request", "add_authorized_client_response", "remove_authorized_client_request", "remove_authorized_client_response", "list_authorized_clients_request", "list_authorized_clients_response", "configure_remote_service_request", "configure_remote_service_response")
     ADD_AUTHORIZED_CLIENT_REQUEST_FIELD_NUMBER: _ClassVar[int]
     ADD_AUTHORIZED_CLIENT_RESPONSE_FIELD_NUMBER: _ClassVar[int]
     REMOVE_AUTHORIZED_CLIENT_REQUEST_FIELD_NUMBER: _ClassVar[int]
     REMOVE_AUTHORIZED_CLIENT_RESPONSE_FIELD_NUMBER: _ClassVar[int]
     LIST_AUTHORIZED_CLIENTS_REQUEST_FIELD_NUMBER: _ClassVar[int]
     LIST_AUTHORIZED_CLIENTS_RESPONSE_FIELD_NUMBER: _ClassVar[int]
+    CONFIGURE_REMOTE_SERVICE_REQUEST_FIELD_NUMBER: _ClassVar[int]
+    CONFIGURE_REMOTE_SERVICE_RESPONSE_FIELD_NUMBER: _ClassVar[int]
     add_authorized_client_request: AuthorizationAPIAddAuthorizedClientRequest
     add_authorized_client_response: AuthorizationAPIAddAuthorizedClientResponse
     remove_authorized_client_request: AuthorizationAPIRemoveAuthorizedClientRequest
     remove_authorized_client_response: AuthorizationAPIRemoveAuthorizedClientResponse
     list_authorized_clients_request: AuthorizationAPIListAuthorizedClientsRequest
     list_authorized_clients_response: AuthorizationAPIListAuthorizedClientsResponse
-    def __init__(self, add_authorized_client_request: _Optional[_Union[AuthorizationAPIAddAuthorizedClientRequest, _Mapping]] = ..., add_authorized_client_response: _Optional[_Union[AuthorizationAPIAddAuthorizedClientResponse, _Mapping]] = ..., remove_authorized_client_request: _Optional[_Union[AuthorizationAPIRemoveAuthorizedClientRequest, _Mapping]] = ..., remove_authorized_client_response: _Optional[_Union[AuthorizationAPIRemoveAuthorizedClientResponse, _Mapping]] = ..., list_authorized_clients_request: _Optional[_Union[AuthorizationAPIListAuthorizedClientsRequest, _Mapping]] = ..., list_authorized_clients_response: _Optional[_Union[AuthorizationAPIListAuthorizedClientsResponse, _Mapping]] = ...) -> None: ...
+    configure_remote_service_request: AuthorizationAPIConfigureRemoteServiceRequest
+    configure_remote_service_response: AuthorizationAPIConfigureRemoteServiceResponse
+    def __init__(self, add_authorized_client_request: _Optional[_Union[AuthorizationAPIAddAuthorizedClientRequest, _Mapping]] = ..., add_authorized_client_response: _Optional[_Union[AuthorizationAPIAddAuthorizedClientResponse, _Mapping]] = ..., remove_authorized_client_request: _Optional[_Union[AuthorizationAPIRemoveAuthorizedClientRequest, _Mapping]] = ..., remove_authorized_client_response: _Optional[_Union[AuthorizationAPIRemoveAuthorizedClientResponse, _Mapping]] = ..., list_authorized_clients_request: _Optional[_Union[AuthorizationAPIListAuthorizedClientsRequest, _Mapping]] = ..., list_authorized_clients_response: _Optional[_Union[AuthorizationAPIListAuthorizedClientsResponse, _Mapping]] = ..., configure_remote_service_request: _Optional[_Union[AuthorizationAPIConfigureRemoteServiceRequest, _Mapping]] = ..., configure_remote_service_response: _Optional[_Union[AuthorizationAPIConfigureRemoteServiceResponse, _Mapping]] = ...) -> None: ...
 
 class AuthorizationRecord(_message.Message):
     __slots__ = ("type", "description", "key_type", "public_key", "roles", "state", "verification", "added_time", "identifier", "authorized_by_public_key")
@@ -1369,6 +1373,24 @@ class AuthorizationAPIListAuthorizedClientsResponse(_message.Message):
     clients: _containers.RepeatedCompositeFieldContainer[AuthorizationRecord]
     enable_line_switch_off: bool
     def __init__(self, clients: _Optional[_Iterable[_Union[AuthorizationRecord, _Mapping]]] = ..., enable_line_switch_off: bool = ...) -> None: ...
+
+class AuthorizationAPIConfigureRemoteServiceRequest(_message.Message):
+    __slots__ = ("duration_seconds", "session_id", "requester_email")
+    DURATION_SECONDS_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    REQUESTER_EMAIL_FIELD_NUMBER: _ClassVar[int]
+    duration_seconds: int
+    session_id: str
+    requester_email: str
+    def __init__(self, duration_seconds: _Optional[int] = ..., session_id: _Optional[str] = ..., requester_email: _Optional[str] = ...) -> None: ...
+
+class AuthorizationAPIConfigureRemoteServiceResponse(_message.Message):
+    __slots__ = ("begin_time", "expiry_time")
+    BEGIN_TIME_FIELD_NUMBER: _ClassVar[int]
+    EXPIRY_TIME_FIELD_NUMBER: _ClassVar[int]
+    begin_time: _timestamp_pb2.Timestamp
+    expiry_time: _timestamp_pb2.Timestamp
+    def __init__(self, begin_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., expiry_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class GraphQLMessages(_message.Message):
     __slots__ = ("query_request", "query_response")

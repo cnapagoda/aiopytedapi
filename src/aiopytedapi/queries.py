@@ -96,6 +96,11 @@ PW2_MSA_SIGNAL_NAMES: Tuple[str, ...] = (
 #: Powerwall 2 instantaneous available charge / discharge power, on TEPOD.
 PW2_POD_POWER_SIGNAL_NAMES: Tuple[str, ...] = ("POD_available_charge_power", "POD_available_dischg_power")
 PW2_POD_CELL_TEMP_SIGNAL_NAMES: Tuple[str, ...] = ("POD_MinCellTemp", "POD_MaxCellTemp")
+#: The grid connection on the gateway's MSA components: the same
+#: ``ISLAND_GridConnected`` enum as ``esCan.bus.ISLANDER``, which firmware
+#: 27.2.0 no longer sends (pypowerwall #493: matched ISLANDER on-grid on 2x
+#: Powerwall 3 + Backup Gateway 2, and a Powerwall 2 site returned it too).
+GRID_MSA_SIGNAL_NAMES: Tuple[str, ...] = ("ISLAND_GridConnected",)
 #: Component types added to the full device controller's MSA filter.
 PW2_MSA_COMPONENT_TYPES: Tuple[str, ...] = ("TEPOD",)
 
@@ -116,7 +121,8 @@ EXTRA_SIGNAL_NAMES: Dict[QueryRole, Dict[str, Tuple[str, ...]]] = {
         "msaSignals": GATEWAY_MSA_SIGNAL_NAMES
         + PW2_MSA_SIGNAL_NAMES
         + PW2_POD_POWER_SIGNAL_NAMES
-        + PW2_POD_CELL_TEMP_SIGNAL_NAMES,
+        + PW2_POD_CELL_TEMP_SIGNAL_NAMES
+        + GRID_MSA_SIGNAL_NAMES,
     },
 }
 #: Component types requested beyond each capture (appended to ``types``).
@@ -179,6 +185,7 @@ __all__ = [
     "EXTRA_COMPONENT_TYPES",
     "EXTRA_SIGNAL_NAMES",
     "GATEWAY_MSA_SIGNAL_NAMES",
+    "GRID_MSA_SIGNAL_NAMES",
     "PW2_MSA_COMPONENT_TYPES",
     "PW2_MSA_SIGNAL_NAMES",
     "PW2_POD_POWER_SIGNAL_NAMES",

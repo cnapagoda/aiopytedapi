@@ -25,6 +25,7 @@ from google.protobuf.json_format import MessageToDict
 from ._proto import tedapi_pb2 as pb
 from .config_updates import CAPTURED_PATHS
 from .keys import fingerprint
+from .vitals import parse_gateway_time
 
 Number = Union[int, float]
 
@@ -423,6 +424,56 @@ class AuthorizedClients:
         return {
             "clients": [client.to_dict(details=details, current_key=current_key) for client in self.clients],
             "enable_line_switch_off": self.enable_line_switch_off,
+        }
+
+
+@dataclass(frozen=True)
+class RemoteServiceAccess:
+    """Remote Service Access (Tesla app: Settings > Manage Access): while it's
+    open, the gateway takes signed commands that Tesla's cloud relays, such as
+    battery dispatch on firmware 27.2.0, which refuses it locally.
+
+    ``enabled`` is None when the gateway doesn't say; ``expires`` is when the
+    window closes (aware). The support session id is kept out of ``repr``."""
+
+    enabled: Optional[bool]
+    expires: Optional[datetime]
+    begins: Optional[datetime] = None
+    session_id: str = field(default="", repr=False)
+
+    @classmethod
+    def from_device_controller(cls, device_controller: Any) -> Optional[RemoteServiceAccess]:
+        """From the device controller's ``system.supportMode.remoteService``,
+        or None when the gateway doesn't report it (older firmware)."""
+        grant: Any = device_controller
+        for key in ("system", "supportMode", "remoteService"):
+            grant = grant.get(key) if isinstance(grant, Mapping) else None
+        if not isinstance(grant, Mapping):
+            return None
+        enabled = grant.get("isEnabled")
+        session = grant.get("sessionId")
+        return cls(
+            enabled=enabled if isinstance(enabled, bool) else None,
+            expires=parse_gateway_time(grant.get("expiryTime")),
+            session_id=session if isinstance(session, str) else "",
+        )
+
+    @classmethod
+    def from_proto(cls, response: pb.AuthorizationAPIConfigureRemoteServiceResponse) -> RemoteServiceAccess:
+        """From the gateway's answer to opening or closing the window: open
+        while the expiry it gives is still ahead."""
+        expires = _timestamp(response.expiry_time) if response.HasField("expiry_time") else None
+        return cls(
+            enabled=expires is not None and expires > datetime.now(timezone.utc),
+            expires=expires,
+            begins=_timestamp(response.begin_time) if response.HasField("begin_time") else None,
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "expires": self.expires.isoformat() if self.expires else None,
+            "begins": self.begins.isoformat() if self.begins else None,
         }
 
 

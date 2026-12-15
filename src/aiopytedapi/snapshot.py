@@ -123,14 +123,17 @@ class SiteSnapshot:
         alerts: Optional[Iterable[Any]] = None,
         firmware: Optional[str] = None,
         native_aggregates: Any = None,
+        device_controller: Any = None,
     ) -> SiteSnapshot:
         """Build a snapshot from the gateway ``status``, ``config.json`` and
         the ``/api/meters/aggregates`` answer
         (:func:`~aiopytedapi.local_api.meters_aggregates`). ``alerts`` is
         :func:`~aiopytedapi.readings.alerts`'s list, ``native_aggregates`` the
-        gateway's own aggregates with the lifetime counters."""
+        gateway's own aggregates with the lifetime counters, ``device_controller``
+        the full device controller answer, needed for the grid status on
+        firmware 27.2.0 (see :func:`~aiopytedapi.local_api.extract_grid_status`)."""
         raw_level = readings.battery_level(status)
-        grid_text = readings.grid_status(status)
+        grid_text = readings.grid_status(status, device_controller=device_controller)
         return cls(
             grid_power=_instant_power(aggregates, "site"),
             solar_power=_instant_power(aggregates, "solar"),
@@ -142,7 +145,7 @@ class SiteSnapshot:
             energy_capacity=_number(_lookup(status, ("control", "systemStatus", "nominalFullPackEnergyWh"))),
             hours_remaining=readings.time_remaining(status),
             grid_state=_GRID_STATES.get(str(grid_text), GridState.UNKNOWN),
-            grid_status=extract_grid_status(status),
+            grid_status=extract_grid_status(status, device_controller),
             reserve=readings.get_reserve(config),
             mode=readings.get_mode(config),
             grid_charging=readings.get_grid_charging(config),

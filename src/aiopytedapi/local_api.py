@@ -60,7 +60,9 @@ from .meters import current_power
 from .vitals import (
     GATEWAY_START_TIME_TOLERANCE_S,
     GATEWAY_UPTIME_RESET_MS,
+    escan_bus_missing,
     gateway_uptime,
+    msa_grid_connected,
     parse_gateway_time,
     sync_uptime_ms,
 )
@@ -254,16 +256,23 @@ def compute_ll_voltage(v1n: Any = 0, v2n: Any = 0, v3n: Any = 0) -> Number:
 # ── Grid status and meter power ──────────────────────────────────────
 
 
-def extract_grid_status(status: Any) -> Optional[str]:
+def extract_grid_status(status: Any, device_controller: Any = None) -> Optional[str]:
     """``"SystemGridConnected"`` or ``"SystemIslandedActive"`` from the gateway
     status (its active alerts, then the islander's grid connection), or None
-    when neither says."""
+    when neither says.
+
+    Firmware 27.2.0 sends ``esCan.bus: null``: the islander's grid connection
+    is then read from the MSA components of ``device_controller`` (the full
+    device controller answer, see :func:`~aiopytedapi.vitals.escan_bus_missing`)."""
     if status is None:
         return None
     alerts = _lookup(status, ("control", "alerts", "active"))
     if isinstance(alerts, list) and "SystemConnectedToGrid" in alerts:
         return "SystemGridConnected"
-    grid_state = _lookup(status, ("esCan", "bus", "ISLANDER", "ISLAND_GridConnection", "ISLAND_GridConnected"))
+    if escan_bus_missing(status):
+        grid_state = msa_grid_connected(device_controller)
+    else:
+        grid_state = _lookup(status, ("esCan", "bus", "ISLANDER", "ISLAND_GridConnection", "ISLAND_GridConnected"))
     if not grid_state:
         return None
     if grid_state == "ISLAND_GridConnected_Connected":
@@ -721,7 +730,7 @@ def api_system_status(
             "instantaneous_max_discharge_power": discharge,
             "inverter_nominal_usable_power": inverter_usable,
             "grid_services_power": None,
-            "system_island_state": extract_grid_status(status),
+            "system_island_state": extract_grid_status(status, device_controller),
             "available_blocks": battery_count,
             "solar_real_power_limit": None,
             "blocks_controlled": battery_count,
@@ -742,11 +751,11 @@ def api_system_status_soe(status: Any) -> Optional[Dict[str, float]]:
     return {"percentage": remaining / full * 100}
 
 
-def api_system_status_grid_status(status: Any) -> Optional[Dict[str, Any]]:
+def api_system_status_grid_status(status: Any, device_controller: Any = None) -> Optional[Dict[str, Any]]:
     """``/api/system_status/grid_status``: ``{"grid_status": "SystemGridConnected"
     | "SystemIslandedActive", "grid_services_active": None}``, or None when the
-    status doesn't say."""
-    grid_status = extract_grid_status(status)
+    status doesn't say. ``device_controller`` as for :func:`extract_grid_status`."""
+    grid_status = extract_grid_status(status, device_controller)
     if grid_status is None:
         return None
     return {"grid_status": grid_status, "grid_services_active": None}

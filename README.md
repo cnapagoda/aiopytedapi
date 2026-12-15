@@ -33,6 +33,7 @@ Registering a key needs Tesla's cloud once: see [Tesla cloud](#tesla-cloud).
 | Battery calibration delay | `get_battery_calibration_delay_status()`, `delay_battery_calibration()` | ✅ | — |
 | Controllable device programs (Backup Switch, smart breakers) | `get_device_programs()` | untested | — |
 | Registered keys | `get_authorized_clients()`, `add_authorized_client()`, `remove_authorized_client()` | ✅ list, add, remove | ✅ list |
+| Remote Service Access | `get_remote_service_access()`, `open_remote_service_access()`, `close_remote_service_access()` | ✅ read, open, close | ✅ read |
 | Gateway configuration | `get_config()` | ✅ | ✅ |
 | Battery inventory (Powerwalls, expansion packs) | `get_battery_inventory()`, `BatteryInventory.from_payloads()` | ✅ | ✅ |
 
@@ -87,7 +88,7 @@ asyncio.run(main())
 | Classic local API | `poll(path)`: `/api/meters/aggregates`, `/api/status`, `/api/system_status`, `/api/system_status/soe`, `/api/system_status/grid_status`, `/api/operation`, `/api/site_info`, `/api/site_info/site_name`, `/vitals`, and pypowerwall's placeholders for the rest |
 | Readings | `power()`, `level()`, `grid_status()`, `vitals()`, `status()`, `system_status()`, `alerts()`, `get_time_remaining()`, `version()`, `din()`, `uptime()`, `get_pw3_vitals()` |
 | Settings | `get_reserve()`, `set_reserve()`, `get_mode()`, `set_mode()`, `set_operation()`, `get_grid_charging()`, `set_grid_charging()`, `get_grid_export()`, `set_grid_export()`, `get_tou_strategy()`, `set_tou_strategy()`, `get_solar_curtailment()`, `set_solar_curtailment()`, `capture_settings()`, `restore_settings()`, `settings_override()`, `get_config()`, `write_config()` |
-| Commands (signed) | `schedule_max_backup()`, `cancel_max_backup()`, `get_backup_events()`, `go_off_grid(confirm=True)`, `request_black_start(confirm=True)`, `reconnect_grid()`, `dispatch_battery_power()`, `resume_battery_operation()` |
+| Commands (signed) | `schedule_max_backup()`, `cancel_max_backup()`, `get_backup_events()`, `go_off_grid(confirm=True)`, `request_black_start(confirm=True)`, `reconnect_grid()`, `dispatch_battery_power()`, `resume_battery_operation()`, `remote_service_access()`, `open_remote_service_access()`, `close_remote_service_access()` |
 | State | `tedapi_mode` (`"v1r"` or `"full"`), `lan_failed` |
 
 - **Connections**: with `key`, the signed connection (`tedapi_mode == "v1r"`), logged in with `password` or the last 5 characters of `gw_pwd`. With only `gw_pwd`, the Gateway Wi-Fi (`"full"`), read-only.
@@ -388,9 +389,10 @@ Some commands change how your Powerwall and your site behave.
 - **Calibration delay:** the gateway allows a limited number of delays, and each may use one.
 - **Off-grid** (`go_off_grid()`) opens the grid contactor: the home runs on battery and solar alone, and loses power if the battery runs out before `reconnect_grid()`. Check the grid status after each. `request_black_start()` asks the gateway to start that transition now, for a gateway that accepts `go_off_grid()` and stays on the grid; it has not been tested on hardware.
 - **Battery dispatch** (`dispatch_battery_power()`) overrides the backup reserve and export settings while it runs and may affect your warranty. Use short durations. A charge dispatch does not override the grid charging setting: on a Powerwall 3 (firmware 26.42.2) with grid charging off, a charge dispatch (and max backup) charged from solar only and left the house on the grid; with grid charging on, the same dispatch drew the rest from the grid.
+- **Remote Service Access** (`open_remote_service_access()`) lets Tesla's cloud relay signed commands to the gateway, and Tesla's support reach it, until the window closes; on firmware 27.2.0 battery dispatch works only that way. Keep the window short (30 minutes by default), and leave a window opened in the Tesla app alone: opening one sets it to end `duration_seconds` from now, which may be sooner, and closing ends it.
 - **Removing a key** stops that client sending commands. Removing the key you sign with is refused unless you pass `allow_current_key=True`.
 
-Every command that changes something is logged: routine ones (settings, site limits, dispatch, max backup, calibration delay) at INFO; going off-grid, reconnecting, a black start and key changes at WARNING. You use these commands at your own risk; check your warranty and your grid connection agreement first.
+Every command that changes something is logged: routine ones (settings, site limits, dispatch, max backup, calibration delay) at INFO; going off-grid, reconnecting, a black start, key changes and Remote Service Access at WARNING. You use these commands at your own risk; check your warranty and your grid connection agreement first.
 
 ## Privacy
 

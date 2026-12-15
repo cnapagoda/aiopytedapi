@@ -191,6 +191,52 @@ def _msa_components(device_controller: Any) -> List[Mapping[str, Any]]:
     return [c for c in _items(_lookup(device_controller, "components", "msa")) if isinstance(c, Mapping)]
 
 
+def escan_bus_missing(payload: Any) -> bool:
+    """True when the gateway answered with ``esCan.bus: null``, as firmware
+    27.2.0 does. A missing or null ``esCan`` is a gateway that isn't
+    reporting, so it doesn't count."""
+    escan = _lookup(payload, "esCan")
+    return isinstance(escan, Mapping) and escan.get("bus") is None
+
+
+def _bus_devices(device_controller: Any, family: str) -> List[Mapping[str, Any]]:
+    """The devices of one ``esCan.bus`` family (``"THC"`` or ``"SYNC"``),
+    each a mapping with ``packagePartNumber`` and ``packageSerialNumber``.
+
+    Without ``esCan.bus`` (firmware 27.2.0) the MSA components of that family
+    stand in: on real payloads they list the same devices, with the same part
+    and serial numbers in the same order (pypowerwall #493). They're matched
+    by signal name, as MSA components carry no type; the gateway's own one
+    mixes SYNC_ and ISLAND_ signals."""
+    if not escan_bus_missing(device_controller):
+        devices = _lookup(device_controller, "esCan", "bus", family)
+        if isinstance(devices, Mapping):  # SYNC is one object, THC a list
+            return [devices]
+        return [d for d in _items(devices) if isinstance(d, Mapping)]
+    return [
+        {"packagePartNumber": c.get("partNumber"), "packageSerialNumber": c["serialNumber"]}
+        for c in _msa_components(device_controller)
+        if c.get("serialNumber") and _msa_signals(c, f"{family}_")
+    ]
+
+
+def msa_grid_connected(device_controller: Any) -> Optional[str]:
+    """``ISLAND_GridConnected`` from the MSA components
+    (``"ISLAND_GridConnected_Connected"`` or ``"ISLAND_GridConnected_Island"``),
+    or None when it's missing, unknown, or the components disagree. The
+    gateway's stand-in for ``esCan.bus.ISLANDER`` on firmware 27.2.0."""
+    values = {
+        signal_value(s)
+        for c in _msa_components(device_controller)
+        for s in _named_signals(c)
+        if s["name"] == "ISLAND_GridConnected"
+    } - {None}
+    if values in ({"ISLAND_GridConnected_Connected"}, {"ISLAND_GridConnected_Island"}):
+        found: str = values.pop()
+        return found
+    return None
+
+
 def _pw2_msa_module_pairing(msa: Any, package_serials: Iterable[str]) -> Dict[str, Mapping[str, Any]]:
     """Map each Powerwall 2 package serial to the MSA TEPINV component of its
     battery module, or ``{}`` when the pairing can't be proven.
@@ -257,8 +303,8 @@ def parse_gateway_time(value: Any) -> Optional[datetime]:
 def sync_uptime_ms(device_controller: Any) -> Optional[float]:
     """The Backup Gateway sync board's ``SYNC_Uptime`` (ms) from the full
     device controller answer, or None. Read only from the MSA component with
-    ``esCan.bus.SYNC``'s serial, never from a serial-less slot."""
-    serial = _lookup(device_controller, "esCan", "bus", "SYNC", "packageSerialNumber")
+    the SYNC board's serial, never from a serial-less slot."""
+    serial = next(iter(_bus_devices(device_controller, "SYNC")), {}).get("packageSerialNumber")
     if not serial or not isinstance(serial, str):
         return None
     for component in _msa_components(device_controller):
@@ -720,10 +766,8 @@ def _powerwall2_blocks(device_controller: Any, vin: Any) -> List[Dict[str, Any]]
     for component in msa:
         if component.get("serialNumber") and _msa_family(component) == "THC":
             msa_thc.setdefault(component["serialNumber"], _msa_signals(component, "THC_"))
-    thc_list = _items(_lookup(device_controller, "esCan", "bus", "THC"))
-    package_serials = [
-        t["packageSerialNumber"] for t in thc_list if isinstance(t, Mapping) and t.get("packageSerialNumber")
-    ]
+    thc_list = _bus_devices(device_controller, "THC")
+    package_serials = [t["packageSerialNumber"] for t in thc_list if t.get("packageSerialNumber")]
     modules = _pw2_msa_module_pairing(msa, package_serials)
     msa_pinv = {package: _msa_signals(module, "PINV_") for package, module in modules.items()}
     tepod_components = {c["serialNumber"]: c for c in msa if c.get("serialNumber") and _msa_family(c) == "POD"}
@@ -826,7 +870,7 @@ def _tesync_block(device_controller: Any, vin: Any) -> Dict[str, Any]:
     """The gateway sync board (TESYNC) block: islanding, METER_X (site) and
     METER_Y (solar) readings. Emitted even without a sync board, as
     ``TESYNC--None--None``, as pypowerwall does."""
-    sync = _mapping(_lookup(device_controller, "esCan", "bus", "SYNC"))
+    sync = next(iter(_bus_devices(device_controller, "SYNC")), {})
     islander = _mapping(_lookup(device_controller, "esCan", "bus", "ISLANDER"))
     part = sync.get("packagePartNumber")
     serial = sync.get("packageSerialNumber")
@@ -841,7 +885,11 @@ def _tesync_block(device_controller: Any, vin: Any) -> Dict[str, Any]:
     block: Dict[str, Any] = {
         f"ISLAND_{n}": _lookup(islander, "ISLAND_AcMeasurements", f"ISLAND_{n}") for n in _ISLAND_AC
     }
-    block["ISLAND_GridConnected"] = _lookup(islander, "ISLAND_GridConnection", "ISLAND_GridConnected")
+    block["ISLAND_GridConnected"] = (
+        msa_grid_connected(device_controller)
+        if escan_bus_missing(device_controller)
+        else _lookup(islander, "ISLAND_GridConnection", "ISLAND_GridConnected")
+    )
     block["ISLAND_GridState"] = _lookup(islander, "ISLAND_AcMeasurements", "ISLAND_GridState")
     block.update({f"ISLAND_{n}": _lookup(islander, "ISLAND_AcMeasurements", f"ISLAND_{n}") for n in _ISLAND_AC_REST})
     for meter in ("X", "Y"):
@@ -1097,10 +1145,12 @@ __all__ = [
     "build_pw3_vitals",
     "build_vitals",
     "component_signal_value",
+    "escan_bus_missing",
     "extract_fan_speeds",
     "extract_pw3_fan_speeds",
     "fan_speeds",
     "gateway_uptime",
+    "msa_grid_connected",
     "parse_gateway_time",
     "signal_value",
     "sync_uptime_ms",
