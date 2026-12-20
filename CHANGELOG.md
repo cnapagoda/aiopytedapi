@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5 (unreleased)
+
+- **Firmware 27.2.0: the grid connection as true / false.** On 27.2.0 the gateway sends `ISLAND_GridConnected` as a boolean, not as its enum name, so `grid_status()` came back None whenever the "connected to grid" alert was absent, which is during an outage. true is now read as connected and false as islanded, in the MSA components and on the bus. New helper `vitals.grid_connected_name()`. From pypowerwall 0.28.3 (#496, MIT): true is confirmed there on live gateways; false as off-grid is inferred and hasn't been seen during an outage. Not tried on a 27.2.0 gateway with this library.
+- **Partial answers say what failed**: when the gateway answers a query with data and errors, the DEBUG log line now includes each error's code and message, not only how many there were.
+
 ## 0.4.4 (2026-12-15)
 
 - **Firmware 27.2.0 without `esCan.bus`**: gateways on 27.2.0 answer with `esCan.bus: null`. The Powerwall 2 packages and the gateway's sync board are then listed from the MSA components, so the vitals keep their blocks, temperatures, energy counters and available power, and `SYNC_Uptime` keeps working; the grid status comes from the MSA components' `ISLAND_GridConnected`, which the full device controller query now also asks for. `Powerwall.grid_status()`, `alerts()`, `snapshot()` and `poll("/api/system_status/grid_status")` read the device controller for it only when the bus is missing. Values only the bus carries (solar strings, per-Powerwall power and voltage, the meters) stay None. `extract_grid_status()`, `api_system_status_grid_status()`, `readings.grid_status()`, `readings.alerts()` and `SiteSnapshot.from_payloads()` take an optional `device_controller`. New helpers `vitals.escan_bus_missing()` and `vitals.msa_grid_connected()`. Ported from pypowerwall 0.28.2 (#493, MIT); not tried on a 27.2.0 gateway with this library. On a Powerwall 3 (firmware 26.42.2) nothing changes.

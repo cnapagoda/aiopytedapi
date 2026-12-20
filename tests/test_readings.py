@@ -172,6 +172,11 @@ class TestGridStatus:
         assert json.loads(out) == {"grid_services_active": None, "grid_status": "SystemGridConnected"}
         assert out == json.dumps(json.loads(out), indent=4, sort_keys=True)
 
+    def test_boolean_connection(self) -> None:
+        # Firmware 27.2.0 sends true / false instead of the enum's name.
+        assert rd.grid_status(grid(True)) == "UP"  # type: ignore[arg-type]
+        assert rd.grid_status(grid(False)) == "DOWN"  # type: ignore[arg-type]
+
     def test_islanded(self) -> None:
         status = grid("ISLAND_GridConnected_Disconnected")
         assert rd.grid_status(status) == "DOWN"
