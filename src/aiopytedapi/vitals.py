@@ -220,13 +220,24 @@ def _bus_devices(device_controller: Any, family: str) -> List[Mapping[str, Any]]
     ]
 
 
+def grid_connected_name(value: Any) -> Any:
+    """``ISLAND_GridConnected`` as its enum name. Firmware 27.2.0 sends it as
+    true / false (pypowerwall 0.28.3, #496): true is connected (seen on live
+    gateways), false is taken as islanded (not yet seen during an outage).
+    Anything else is returned as it is."""
+    if isinstance(value, bool):
+        return "ISLAND_GridConnected_Connected" if value else "ISLAND_GridConnected_Island"
+    return value
+
+
 def msa_grid_connected(device_controller: Any) -> Optional[str]:
     """``ISLAND_GridConnected`` from the MSA components
     (``"ISLAND_GridConnected_Connected"`` or ``"ISLAND_GridConnected_Island"``),
     or None when it's missing, unknown, or the components disagree. The
-    gateway's stand-in for ``esCan.bus.ISLANDER`` on firmware 27.2.0."""
+    gateway's stand-in for ``esCan.bus.ISLANDER`` on firmware 27.2.0, where
+    it arrives as true / false."""
     values = {
-        signal_value(s)
+        grid_connected_name(signal_value(s))
         for c in _msa_components(device_controller)
         for s in _named_signals(c)
         if s["name"] == "ISLAND_GridConnected"
@@ -888,7 +899,7 @@ def _tesync_block(device_controller: Any, vin: Any) -> Dict[str, Any]:
     block["ISLAND_GridConnected"] = (
         msa_grid_connected(device_controller)
         if escan_bus_missing(device_controller)
-        else _lookup(islander, "ISLAND_GridConnection", "ISLAND_GridConnected")
+        else grid_connected_name(_lookup(islander, "ISLAND_GridConnection", "ISLAND_GridConnected"))
     )
     block["ISLAND_GridState"] = _lookup(islander, "ISLAND_AcMeasurements", "ISLAND_GridState")
     block.update({f"ISLAND_{n}": _lookup(islander, "ISLAND_AcMeasurements", f"ISLAND_{n}") for n in _ISLAND_AC_REST})
@@ -1150,6 +1161,7 @@ __all__ = [
     "extract_pw3_fan_speeds",
     "fan_speeds",
     "gateway_uptime",
+    "grid_connected_name",
     "msa_grid_connected",
     "parse_gateway_time",
     "signal_value",

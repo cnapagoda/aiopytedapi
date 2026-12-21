@@ -62,6 +62,7 @@ from .vitals import (
     GATEWAY_UPTIME_RESET_MS,
     escan_bus_missing,
     gateway_uptime,
+    grid_connected_name,
     msa_grid_connected,
     parse_gateway_time,
     sync_uptime_ms,
@@ -272,7 +273,9 @@ def extract_grid_status(status: Any, device_controller: Any = None) -> Optional[
     if escan_bus_missing(status):
         grid_state = msa_grid_connected(device_controller)
     else:
-        grid_state = _lookup(status, ("esCan", "bus", "ISLANDER", "ISLAND_GridConnection", "ISLAND_GridConnected"))
+        grid_state = grid_connected_name(
+            _lookup(status, ("esCan", "bus", "ISLANDER", "ISLAND_GridConnection", "ISLAND_GridConnected"))
+        )
     if not grid_state:
         return None
     if grid_state == "ISLAND_GridConnected_Connected":

@@ -126,9 +126,10 @@ async def test_query_error_details() -> None:
 
 async def test_query_data_with_errors_is_kept(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
-    answer = query_answer('{"a": 1}', (3, "unknown signal"))
+    answer = query_answer('{"a": 1}', (3, "unknown signal"), (5, "no such component"))
     assert await TedapiClient(FakeTransport(answer)).get_status() == {"a": 1}
-    assert "1 errors" in caplog.text
+    # The log says which parts failed, not only how many.
+    assert "answered with 2 errors: 3 unknown signal; 5 no such component" in caplog.text
 
 
 def test_extra_signals_are_appended() -> None:

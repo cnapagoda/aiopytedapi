@@ -356,7 +356,14 @@ class TedapiClient:
                 raise QueryError([(error.code, error.message) for error in reply.errors])
             raise UnexpectedResponseError(f"{what}: the answer has no data")
         if reply.errors:
-            _LOGGER.debug("%s answered with %d errors", what, len(reply.errors))
+            # The gateway still answered: say which parts it couldn't, so a
+            # failing field can be told from the log.
+            _LOGGER.debug(
+                "%s answered with %d errors: %s",
+                what,
+                len(reply.errors),
+                "; ".join(f"{error.code} {error.message}" for error in reply.errors),
+            )
         try:
             data = json.loads(reply.data)
         except ValueError as err:

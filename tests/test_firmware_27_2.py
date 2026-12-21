@@ -37,6 +37,14 @@ def without_bus(payload: Dict[str, Any], grid: str | None = CONNECTED) -> Dict[s
     return data
 
 
+def with_boolean_grid(payload: Dict[str, Any], connected: bool) -> Dict[str, Any]:
+    """``payload`` without the bus, the grid connection as 27.2.0 sends it: a boolean."""
+    data = without_bus(payload, grid=None)
+    gateway = next(c for c in data["components"]["msa"] if c["serialNumber"] == "GATEWAY_SERIAL" and c.get("signals"))
+    gateway["signals"].append(sig("ISLAND_GridConnected", boolean=connected))
+    return data
+
+
 def off_grid_status(payload: Dict[str, Any]) -> Dict[str, Any]:
     data = without_bus(payload, grid=None)
     data["control"]["alerts"]["active"] = [
@@ -111,10 +119,23 @@ def test_bus_sync_board_as_one_object() -> None:
         ([None], None),
         (["ISLAND_GridConnected_Unknown"], None),
         ([], None),
+        # Firmware 27.2.0 sends true / false (pypowerwall #496).
+        ([True], CONNECTED),
+        ([False, False], ISLAND),
+        ([True, False], None),
+        ([True, CONNECTED], CONNECTED),
     ],
 )
 def test_msa_grid_connected(values: list[Any], expected: Any) -> None:
-    msa = [{"serialNumber": f"S{i}", "signals": [sig("ISLAND_GridConnected", text=v)]} for i, v in enumerate(values)]
+    msa = [
+        {
+            "serialNumber": f"S{i}",
+            "signals": [
+                sig("ISLAND_GridConnected", boolean=v) if isinstance(v, bool) else sig("ISLAND_GridConnected", text=v)
+            ],
+        }
+        for i, v in enumerate(values)
+    ]
     msa.append({"serialNumber": "X", "signals": [sig("SYNC_Uptime", 1)]})
     assert msa_grid_connected({"components": {"msa": msa}}) == expected
 
@@ -123,6 +144,9 @@ def test_grid_status_without_the_bus() -> None:
     status = off_grid_status(STATUS)
     assert extract_grid_status(status) is None  # needs the device controller
     assert extract_grid_status(status, without_bus(STATUS, ISLAND)) == "SystemIslandedActive"
+    # As 27.2.0 sends it: false while off-grid, true when connected.
+    assert extract_grid_status(status, with_boolean_grid(STATUS, False)) == "SystemIslandedActive"
+    assert extract_grid_status(status, with_boolean_grid(STATUS, True)) == "SystemGridConnected"
     assert extract_grid_status(status, without_bus(STATUS, CONNECTED)) == "SystemGridConnected"
     assert grid_status(status, device_controller=without_bus(STATUS, ISLAND)) == "DOWN"
     assert "SystemIslandedActive" in alerts({}, status, device_controller=without_bus(STATUS, ISLAND))
