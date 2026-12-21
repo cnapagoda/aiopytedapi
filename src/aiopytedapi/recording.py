@@ -612,7 +612,8 @@ class ReplayNativeApi(NativeApi):
             raise ReplayMissError(f"no recorded answer for the classic API request {path}")
         if exchange.error is not None:
             raise replayed_error(exchange.error)
-        return copy.deepcopy(exchange.response)
+        response: Dict[str, Any] = copy.deepcopy(exchange.response)
+        return response
 
 
 __all__ = [
