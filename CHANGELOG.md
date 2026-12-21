@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.5 (unreleased)
+## 0.4.5 (2026-12-21)
 
 - **Firmware 27.2.0: the grid connection as true / false.** On 27.2.0 the gateway sends `ISLAND_GridConnected` as a boolean, not as its enum name, so `grid_status()` came back None whenever the "connected to grid" alert was absent, which is during an outage. true is now read as connected and false as islanded, in the MSA components and on the bus. New helper `vitals.grid_connected_name()`. From pypowerwall 0.28.3 (#496, MIT): true is confirmed there on live gateways; false as off-grid is inferred and hasn't been seen during an outage. Not tried on a 27.2.0 gateway with this library.
 - **Partial answers say what failed**: when the gateway answers a query with data and errors, the DEBUG log line now includes each error's code and message, not only how many there were.
