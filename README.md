@@ -398,6 +398,13 @@ Every command that changes something is logged: routine ones (settings, site lim
 
 Models keep values that identify a home or a person (Wi-Fi SSID, MAC and IP addresses, key descriptions, DINs and serial numbers) out of `repr`, and `to_dict()` only includes them with `details=True`. The gateway's Wi-Fi password is never parsed. `get_config()` returns the gateway's full configuration, which includes identifiers: don't log or publish it.
 
+## Projects using aiopytedapi
+
+- [Tesla Powerwall TEDAPI](https://github.com/cnapagoda/ha-powerwall-tedapi): a Home Assistant integration for local monitoring and control of a Powerwall 3, Powerwall 2 or Powerwall+. It uses this library for every read and command.
+- [aiopytedapi-proxy](https://github.com/cnapagoda/aiopytedapi-proxy): an HTTP proxy for the gateway with the pypowerwall proxy's API.
+
+Using it in your own project? Open an issue or a pull request to add it here.
+
 ## Credits
 
 The wire schema, the request formats, the classic API mapping, the failover and the `Powerwall` interface come from [pypowerwall](https://github.com/jasonacox/pypowerwall) (MIT, Jason A. Cox), which in turn credits Matthew1471's Tesla-API, Nexarian's TEDAPI work and [Teslemetry/tesla-protocol](https://github.com/Teslemetry/tesla-protocol). The Owner API handling in `aiopytedapi.cloud` follows [TeslaPy](https://github.com/tdorssers/TeslaPy) (MIT, Tim Dorssers) as pypowerwall vendors it. See [NOTICE](NOTICE).
